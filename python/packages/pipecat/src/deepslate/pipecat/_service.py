@@ -417,7 +417,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
             )
             return
 
+        answered = False
+
         async def result_callback(result, *, properties=None):
+            nonlocal answered
+            answered = True
             if self._session is not None:
                 await self._session.send_tool_response(call_id, result)
 
@@ -430,7 +434,15 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
                     llm=self,
                     context=None,
                     result_callback=result_callback,
+                    pipeline_worker=self.pipeline_worker,
+                    app_resources=self.pipeline_worker.app_resources,
+                    worker_runner=self.pipeline_worker.worker_runner,
                 )
             )
         except Exception as e:
             logger.error(f"Error executing function '{function_name}': {e}")
+            # The server waits for a response to every tool call
+            if not answered:
+                await result_callback(
+                    f"The function `{function_name}` failed and returned no result."
+                )
