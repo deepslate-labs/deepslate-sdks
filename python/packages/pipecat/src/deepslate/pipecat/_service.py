@@ -421,9 +421,21 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
 
         async def result_callback(result, *, properties=None):
             nonlocal answered
-            answered = True
+            if properties is not None and not properties.is_final:
+                logger.warning(
+                    f"Dropping intermediate result for '{function_name}': "
+                    "realtime tool calls take only the final result"
+                )
+                return
+            if answered:
+                logger.warning(
+                    f"Dropping result for '{function_name}': the call was already answered"
+                )
+                return
+
             if self._session is not None:
                 await self._session.send_tool_response(call_id, result)
+            answered = True
 
         try:
             await item.handler(
