@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from pipecat.frames.frames import Frame, TranscriptionFrame, TTSTextFrame
-from pipecat.utils.text.base_text_aggregator import AggregationType
+from pipecat.utils.text.base_text_aggregator import TextType
 
 from deepslate.core import ChatMessageDict
 
@@ -120,7 +120,7 @@ class DeepslateUserTranscriptionFrame(TranscriptionFrame):
 class DeepslateModelTranscriptionFrame(TTSTextFrame):
     """Text that just became audible (playback-paced)."""
 
-    aggregated_by: AggregationType | str = AggregationType.WORD
+    text_type: TextType | str = TextType.WORD
     turn_id: Optional[int] = None
     """The assistant turn this text belongs to."""
 

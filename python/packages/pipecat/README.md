@@ -36,7 +36,7 @@ pip install deepslate-pipecat
 ### Dependencies (installed automatically)
 
 - `deepslate-core` — Shared Deepslate models and base client
-- `pipecat-ai>=1.8.0` — Core Pipecat framework
+- `pipecat-ai>=1.13.0` — Core Pipecat framework
 - `loguru>=0.7.2` — Structured logging
 - `websockets>=16.0` — WebSocket client
 
