@@ -551,7 +551,8 @@ class TranscriptLogger(FrameProcessor):  # place after transport.output()
 | `DeepslateModelTranscriptionFrame` | Text that became audible, paced to playback (see [Live Transcripts](#live-transcripts)) |
 | `DeepslateTurnSnapshotFrame` | The server's authoritative content of one turn |
 | `DeepslateUserTranscriptionFrame` | User speech transcription (a `TranscriptionFrame`) |
-| `OutputAudioRawFrame` | PCM audio output (only with server-side TTS configured) |
+| `TTSAudioRawFrame` | PCM audio output (only with server-side TTS configured) |
+| `TTSStartedFrame` / `TTSStoppedFrame` | Mark the start and end of the model's speech. The output transport then sends `BotStartedSpeakingFrame`, and sends `BotStoppedSpeakingFrame` once the audio has played. A tool turn and its answer share one start and one stop |
 | `InterruptionFrame` | User interrupted — signals buffer clearing |
 | `FunctionCallRequestFrame` | Request to execute a function tool |
 | `ErrorFrame` | An error occurred during processing |

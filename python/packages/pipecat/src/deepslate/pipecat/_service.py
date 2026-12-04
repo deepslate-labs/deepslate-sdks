@@ -20,7 +20,6 @@ from loguru import logger
 
 from pipecat.frames.frames import (
     AudioRawFrame,
-    OutputAudioRawFrame,
     CancelFrame,
     EndFrame,
     ErrorFrame,
@@ -36,6 +35,9 @@ from pipecat.frames.frames import (
     LLMUpdateSettingsFrame,
     StartFrame,
     TextFrame,
+    TTSAudioRawFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
 )
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.services.llm_service import FunctionCallParams, LLMService
@@ -89,6 +91,8 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         self._audio_sent: Dict[int, int] = {}
         self._audio_played: Dict[int, int] = {}
         self._deferred_end: Optional[int] = None
+        self._speaking = False
+        self._tool_called = False
 
     async def start(self, frame: StartFrame):
         """Starts the Pipecat service and opens the Deepslate connection."""
@@ -183,6 +187,8 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         await self.push_frame(DeepslateSessionInitializedFrame())
 
     async def on_connecting(self) -> None:
+        self._tool_called = False
+        await self._stop_speaking()
         await self._push_deferred_end()
         for _ in self._open_turns:
             await self._push_response_end()
@@ -196,6 +202,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         await self.push_frame(LLMFullResponseStartFrame())
 
     async def on_response_end(self, turn_id: int = 0) -> None:
+        # A tool turn's answer follows right away, so the speech goes on into it.
+        if self._tool_called:
+            self._tool_called = False
+        else:
+            await self._stop_speaking()
         if self._tts_config is None:
             await self.push_frame(LLMFullResponseEndFrame())
 
@@ -218,8 +229,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         if turn_id in self._open_turns:
             sent = self._audio_sent.get(turn_id, 0)
             self._audio_sent[turn_id] = sent + len(pcm_bytes)
+        if not self._speaking:
+            self._speaking = True
+            await self.push_frame(TTSStartedFrame(append_to_context=False))
         await self.push_frame(
-            OutputAudioRawFrame(
+            TTSAudioRawFrame(
                 audio=pcm_bytes,
                 sample_rate=sample_rate,
                 num_channels=channels,
@@ -268,6 +282,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         else:
             await self._push_response_end()
 
+    async def _stop_speaking(self) -> None:
+        if self._speaking:
+            self._speaking = False
+            await self.push_frame(TTSStoppedFrame())
+
     async def _push_deferred_end(self) -> None:
         if self._deferred_end is not None:
             self._deferred_end = None
@@ -285,6 +304,7 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         params: dict,
         turn_id: Optional[int] = None,
     ) -> None:
+        self._tool_called = True
         asyncio.create_task(self._dispatch_function_call(call_id, name, params))
 
     async def on_error(
@@ -309,6 +329,7 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
 
     async def on_playback_buffer_clear(self) -> None:
         await self.push_frame(InterruptionFrame())
+        await self._stop_speaking()
         await self._push_deferred_end()
 
     async def on_chat_history(self, messages) -> None:
