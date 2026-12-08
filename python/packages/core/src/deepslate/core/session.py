@@ -39,10 +39,7 @@ logger = logging.getLogger("deepslate.core")
 
 
 class DeepslateSession:
-    """Manages a single logical Deepslate realtime connection.
-
-    Wraps ``BaseDeepslateClient`` and owns the full WebSocket lifecycle
-    """
+    """A connection to the Deepslate realtime API that reconnects on failure."""
 
     def __init__(
         self,
@@ -53,7 +50,7 @@ class DeepslateSession:
         listener: Optional[DeepslateSessionListener] = None,
     ) -> None:
         self._client = client
-        self._owns_client = False  # set to True by DeepslateSession.create()
+        self._owns_client = False
         self._options = options
         self._vad_config = vad_config or VadConfig()
         self._tts_config = tts_config
@@ -70,11 +67,6 @@ class DeepslateSession:
         self._channels: Optional[int] = None
         self._packet_id_counter = 0
         self._pending_before_init: list[proto.ServiceBoundMessage] = []
-        # Set True on the first successful session_ready. Until then (first
-        # connect and any retries), _reset_state() preserves control messages
-        # (e.g. a trigger_inference from an early "speak first" generate_reply)
-        # queued before the socket connected, instead of dropping them like
-        # stale reconnect data. After a successful session, reconnects clear.
         self._ever_initialized = False
 
         self._send_queue: asyncio.Queue[Optional[proto.ServiceBoundMessage]] = (
@@ -89,23 +81,23 @@ class DeepslateSession:
 
     @property
     def session_initialized(self) -> bool:
-        """True after the server has sent ``SessionReady``"""
+        """Whether the server has sent ``SessionReady`` on the current connection."""
         return self._session_initialized
 
     @property
     def sample_rate(self) -> Optional[int]:
-        """Audio sample rate negotiated during initialization, or ``None``"""
+        """The input audio sample rate, or ``None`` before initialization."""
         return self._sample_rate
 
     @property
     def channels(self) -> Optional[int]:
-        """Channel count negotiated during initialization, or ``None``"""
+        """The input audio channel count, or ``None`` before initialization."""
         return self._channels
 
     def start(self) -> None:
-        """Spawn the background task that drives ``client.run_with_retry()``.
+        """Starts connecting in the background.
 
-        Idempotent — calling more than once is a no-op.
+        Further calls do nothing until :meth:`close`.
         """
         if self._main_task is not None:
             return
@@ -115,10 +107,9 @@ class DeepslateSession:
         )
 
     async def close(self) -> None:
-        """Stop the session and cancel the background task.
+        """Stops the session.
 
-        If this session was created via :meth:`create` it also closes the
-        ``BaseDeepslateClient`` it owns.
+        A session made by :meth:`create` also closes its client.
         """
         self._should_stop = True
         if self._main_task is not None and not self._main_task.done():
@@ -143,11 +134,9 @@ class DeepslateSession:
         http_session: Optional[Any] = None,
         listener: Optional[DeepslateSessionListener] = None,
     ) -> "DeepslateSession":
-        """Create a session together with its own ``BaseDeepslateClient``.
+        """Creates a session with its own ``BaseDeepslateClient``.
 
-        Use this when you don't need to share a ``BaseDeepslateClient``
-        across multiple sessions.  The returned session owns the client
-        and closes it automatically when :meth:`close` is called.
+        The session closes the client in :meth:`close`.
         """
         client = BaseDeepslateClient(
             opts=options,
@@ -177,13 +166,12 @@ class DeepslateSession:
         channels: int,
         trigger: TriggerMode = TriggerMode.IMMEDIATE,
     ) -> int:
-        """Send raw PCM audio.
+        """Sends a frame of signed 16-bit PCM audio.
 
-        Automatically initializes the session on the first call.  If the
-        audio format changes after initialization a ``ReconfigureSessionRequest``
-        is sent transparently.
+        The first frame initializes the session, and a later change of format
+        reconfigures it.
 
-        Returns the ``packet_id`` assigned to this frame.
+        Returns the packet id assigned to the frame.
         """
         await self._ensure_initialized(sample_rate, channels)
 
@@ -215,10 +203,11 @@ class DeepslateSession:
         text: str,
         trigger: TriggerMode = TriggerMode.IMMEDIATE,
     ) -> int:
-        """Send a text ``UserInput``.
+        """Sends text as user input.
 
-        Buffers the message if the session is not yet initialized.
-        Returns the ``packet_id`` assigned.
+        The input is buffered while the session is not initialized.
+
+        Returns the packet id assigned to the input.
         """
         packet_id = self._next_packet_id()
         user_input = proto.UserInput(
@@ -230,11 +219,7 @@ class DeepslateSession:
         return packet_id
 
     async def initialize(self, sample_rate: int = 24000, channels: int = 1) -> None:
-        """Explicitly initialize the session without sending audio.
-
-        Use this for text-only flows where ``send_audio()`` will never be
-        called and the session still needs to be set up.
-        """
+        """Initializes the session for the given audio format without sending audio."""
         await self._ensure_initialized(sample_rate, channels)
 
     async def trigger_inference(
@@ -242,7 +227,7 @@ class DeepslateSession:
         instructions: Optional[str] = None,
         flush_vad: bool = False,
     ) -> None:
-        """Send a ``TriggerInference`` message to request a model reply."""
+        """Requests a model reply."""
         trigger = proto.TriggerInference(flush_vad=flush_vad)
         if instructions is not None:
             trigger.extra_instructions = instructions
@@ -251,7 +236,10 @@ class DeepslateSession:
         )
 
     async def send_tool_response(self, call_id: str, result: Any) -> None:
-        """Serialize ``result`` and send a ``ToolCallResponse``."""
+        """Sends ``result`` as the response to the tool call ``call_id``.
+
+        A string result is sent as is. Any other result is encoded as JSON.
+        """
         import json
 
         result_str = result if isinstance(result, str) else json.dumps(result)
@@ -261,34 +249,26 @@ class DeepslateSession:
         )
 
     async def update_tools(self, tools: list[FunctionToolDict]) -> None:
-        """Persist tool definitions and sync them to the server.
+        """Replaces the tools the model can call.
 
-        If the session is not yet initialized, only ``_current_tools`` is
-        updated.  ``_ensure_initialized`` will send the tool definitions at the
-        right point in the wire sequence — immediately after
-        ``InitializeSessionRequest`` and before any audio data — so the server
-        never auto-transitions to *Active* with an empty tool list.
-
-        If the session is already initialized the update is sent immediately.
-        The full list is always re-sent on every reconnect via ``_current_tools``
-        so callers do not need to replay it.
+        The tools are sent immediately if the session is initialized, and
+        otherwise during initialization. They are sent again after every
+        reconnect. An empty list removes all tools.
         """
         self._current_tools = tools
         if not self._session_initialized:
             return
-        msg = self._build_update_tools_msg(tools)
-        if msg is not None:
-            await self._send_queue.put(msg)
+        await self._send_queue.put(self._build_update_tools_msg(tools))
 
     async def reconfigure(
         self,
         system_prompt: Optional[str] = None,
         temperature: Optional[float] = None,
     ) -> None:
-        """Update the system prompt and/or temperature of the session.
+        """Updates the system prompt and temperature of the session.
 
-        Fields left as ``None`` keep their current value. The new values are
-        stored in the session options, so later (re)initializations use them.
+        A value left as ``None`` keeps its current setting. New values also
+        apply after a reconnect.
         """
         if system_prompt is None and temperature is None:
             return
@@ -315,7 +295,7 @@ class DeepslateSession:
         include_in_history: bool = True,
         uninterruptable: bool = False,
     ) -> None:
-        """Bypass the LLM and speak ``text`` directly via TTS."""
+        """Speaks ``text`` through TTS without the model."""
         direct_speech = proto.DirectSpeech(
             text=text,
             include_in_history=include_in_history,
@@ -328,9 +308,9 @@ class DeepslateSession:
     async def export_chat_history(
         self, await_pending: bool = False, exclude_audio: bool = False
     ) -> list[ChatMessageDict]:
-        """Request a chat history export and wait for the result.
+        """Requests a chat history export and waits for the result.
 
-        Also delivered asynchronously via the ``on_chat_history`` callback.
+        The result is also passed to the listener's ``on_chat_history``.
         """
         fut: asyncio.Future[list[ChatMessageDict]] = (
             asyncio.get_event_loop().create_future()
@@ -350,7 +330,7 @@ class DeepslateSession:
         prompt: Optional[str] = None,
         instructions: Optional[str] = None,
     ) -> None:
-        """Send a side-channel ``ConversationQuery``"""
+        """Sends a ``ConversationQuery`` that the model answers outside the conversation."""
         if prompt is None and instructions is None:
             raise ValueError(
                 "At least one of 'prompt' or 'instructions' must be provided."
@@ -366,10 +346,7 @@ class DeepslateSession:
         )
 
     async def report_playback_position(self, bytes_played: int, turn_id: int) -> None:
-        """Send a ``PlaybackPositionReport`` for server-side audio truncation.
-
-        ``turn_id`` attributes ``bytes_played`` to a specific assistant turn.
-        """
+        """Reports how many bytes of the assistant turn ``turn_id`` have been played."""
         report = proto.PlaybackPositionReport(
             bytes_played=bytes_played, turn_id=turn_id
         )
@@ -382,11 +359,6 @@ class DeepslateSession:
         return self._packet_id_counter
 
     def _reset_state(self) -> None:
-        """Reset all per-connection state before each reconnect attempt.
-
-        Preserves ``_current_tools`` so they are re-synced after the new
-        ``InitializeSessionRequest`` completes.
-        """
         self._ws = None
         self._session_initialized = False
         self._init_request_sent = False
@@ -394,9 +366,8 @@ class DeepslateSession:
         self._channels = None
         self._packet_id_counter = 0
         if self._ever_initialized:
-            # Reconnect after a prior successful session: drop the stale
-            # per-connection buffer (e.g. audio queued mid-disconnect).
             self._pending_before_init.clear()
+            self._pending_query_ids.clear()
             self._fail_pending_chat_history(
                 ConnectionError(
                     "DeepslateSession: connection reset before chat "
@@ -404,32 +375,28 @@ class DeepslateSession:
                 )
             )
         else:
-            # Not yet successfully initialized (first connect, incl. retries):
-            # keep deliberate control messages (e.g. a trigger_inference from a
-            # "speak first" generate_reply) queued before the socket connected —
-            # they flush on session_ready. Drop buffered audio/text user_input:
-            # it's the stream head and its packet ids would collide with
-            # post-connect frames. Without this, an early generate_reply is
-            # silently lost (no reply ever arrives).
-            self._pending_before_init = [
-                m
-                for m in self._pending_before_init
-                if m.WhichOneof("payload") != "user_input"
-            ]
-        self._pending_query_ids.clear()
-        # Replace with a fresh queue; the previous send loop has already been
-        # cancelled before _run_ws is called again.
+            # Buffered audio would collide with post-connect packet ids, so it is
+            # dropped. Text and control messages are kept, and new ids start
+            # above the kept text's ids.
+            kept: list[proto.ServiceBoundMessage] = []
+            for m in self._pending_before_init:
+                if m.WhichOneof("payload") == "user_input":
+                    if m.user_input.WhichOneof("input") != "text_data":
+                        continue
+                    self._packet_id_counter = max(
+                        self._packet_id_counter, m.user_input.packet_id
+                    )
+                kept.append(m)
+            self._pending_before_init = kept
         self._send_queue = asyncio.Queue()
 
     def _fail_pending_chat_history(self, exc: Exception) -> None:
-        """Settle any outstanding export_chat_history() futures with ``exc``."""
         while self._pending_chat_history:
             fut = self._pending_chat_history.popleft()
             if not fut.done():
                 fut.set_exception(exc)
 
     async def _ensure_initialized(self, sample_rate: int, channels: int) -> None:
-        """Idempotent session initialization."""
         if self._session_initialized:
             return
         if self._init_request_sent:
@@ -463,12 +430,11 @@ class DeepslateSession:
             )
 
         if self._current_tools:
-            tools_msg = self._build_update_tools_msg(self._current_tools)
-            if tools_msg is not None:
-                await self._send_queue.put(tools_msg)
+            await self._send_queue.put(
+                self._build_update_tools_msg(self._current_tools)
+            )
 
     async def _enqueue_or_buffer(self, msg: proto.ServiceBoundMessage) -> None:
-        """Route a message to the send queue or the pre-init buffer."""
         if self._session_initialized:
             await self._send_queue.put(msg)
         else:
@@ -476,9 +442,7 @@ class DeepslateSession:
 
     def _build_update_tools_msg(
         self, tools: list[FunctionToolDict]
-    ) -> Optional[proto.ServiceBoundMessage]:
-        if not tools:
-            return None
+    ) -> proto.ServiceBoundMessage:
         tool_definitions = []
         for tool in tools:
             func = tool.get("function", {})
@@ -495,11 +459,6 @@ class DeepslateSession:
         return proto.ServiceBoundMessage(update_tool_definitions_request=update_req)
 
     async def _fire(self, coro: Any) -> None:
-        """Exception-isolated awaitable invocation.
-
-        Exceptions raised inside a listener method are logged and swallowed so
-        that a misbehaving listener cannot crash the receive loop.
-        """
         try:
             await coro
         except Exception:
@@ -518,17 +477,9 @@ class DeepslateSession:
         await self._fire(self._listener.on_fatal_error(e))
 
     async def _on_connecting(self) -> None:
-        """Notify the listener right before each connection attempt (dial)."""
         await self._fire(self._listener.on_connecting())
 
     async def _run_ws(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        """Run one WebSocket session.
-
-        Called once per connection attempt by ``run_with_retry``.  Resets
-        per-connection state, then runs the send loop and receive loop
-        concurrently, exiting (and triggering a reconnect) as soon as either
-        one completes or raises.
-        """
         self._reset_state()
         self._ws = ws
         closing = False
@@ -536,12 +487,8 @@ class DeepslateSession:
             f"DeepslateSession: connected to Deepslate Realtime API ({self._client.user_agent})"
         )
 
-        # If control messages (e.g. a "speak first" trigger_inference from an
-        # early generate_reply) were queued before the socket connected, make
-        # sure the session initializes even when no audio is being streamed.
-        # Otherwise session_ready never arrives and the buffered messages never
-        # flush. Idempotent via _init_request_sent: a later send_audio won't
-        # re-init, and a differing audio format is handled by a reconfigure.
+        # Without an init request the server never sends session_ready, so the
+        # buffer would not flush when no audio is streamed
         if self._pending_before_init and not self._init_request_sent:
             await self._ensure_initialized(self._sample_rate or 24000, self._channels or 1)
 
@@ -549,7 +496,7 @@ class DeepslateSession:
             nonlocal closing
             while True:
                 msg = await self._send_queue.get()
-                if msg is None:  # shutdown sentinel
+                if msg is None:
                     closing = True
                     await ws.close()
                     return
@@ -605,7 +552,7 @@ class DeepslateSession:
                 [send_task, recv_task], return_when=asyncio.FIRST_COMPLETED
             )
             for task in done:
-                task.result()  # re-raise any exception to run_with_retry
+                task.result()
         finally:
             send_task.cancel()
             recv_task.cancel()
@@ -617,7 +564,6 @@ class DeepslateSession:
                 await ws.close()
 
     async def _handle_server_message(self, msg: proto.ClientBoundMessage) -> None:
-        """Route a ``ClientBoundMessage`` to the appropriate listener method."""
         payload_type = msg.WhichOneof("payload")
 
         if payload_type == "session_ready":
@@ -776,7 +722,7 @@ class DeepslateSession:
             )
 
         elif payload_type == "vad_analysis_frame":
-            pass  # experimental telemetry, not surfaced to listeners by default
+            pass
 
         else:
             logger.debug(f"DeepslateSession: unhandled payload type: {payload_type}")
