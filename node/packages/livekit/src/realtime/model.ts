@@ -34,6 +34,7 @@ type ToolChoice = llm.ToolChoice;
 type ToolContext = llm.ToolContext;
 import {
   DeepslateSession,
+  PlaybackDucker,
   TriggerMode,
   buildUserAgent,
   optionsFromEnv,
@@ -50,6 +51,8 @@ import { VERSION } from "../version.js";
 import { createPushable, type Pushable } from "../stream.js";
 
 const DEEPSLATE_BASE_URL = "https://app.deepslate.eu";
+
+const MAX_FRAME_SECONDS = 0.02;
 
 export interface RealtimeModelOptions {
   vendorId?: string;
@@ -146,6 +149,7 @@ export class RealtimeModel extends llm.RealtimeModel {
 export class DeepslateRealtimeSession extends llm.RealtimeSession {
   private readonly model: RealtimeModel;
   private readonly session: DeepslateSession;
+  private readonly ducker = new PlaybackDucker();
 
   private _chatCtx: ChatContext = ChatContext.empty();
   private _tools: ToolContext = ToolContext.empty();
@@ -397,13 +401,18 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
 
     this.session.on("audioChunk", (pcm, sampleRate, channels, transcript) => {
       const gen = this.ensureGeneration();
-      const int16 = new Int16Array(
-        pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength),
-      );
-      const samplesPerChannel = int16.length / Math.max(channels, 1);
-      gen.audioStream.push(
-        new AudioFrame(int16, sampleRate, channels, samplesPerChannel),
-      );
+      // Short frames let a duck reach audio soon after it arrives.
+      const frameBytes = Math.max(channels, 1) * 2;
+      const maxBytes = Math.max(1, Math.floor(sampleRate * MAX_FRAME_SECONDS)) * frameBytes;
+      for (let start = 0; start < pcm.byteLength; start += maxBytes) {
+        // AudioFrame hands its whole backing buffer to the native side, so
+        // every frame gets a buffer of its own.
+        const int16 = new Int16Array(pcm.slice(start, start + maxBytes).buffer);
+        const samplesPerChannel = int16.length / Math.max(channels, 1);
+        gen.audioStream.push(
+          new AudioFrame(int16, sampleRate, channels, samplesPerChannel),
+        );
+      }
       gen.firstTokenAt ??= Date.now();
       if (transcript) {
         gen.audioTranscript += transcript;
@@ -428,7 +437,12 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       this.closeCurrentGeneration();
     });
 
+    this.session.on("playbackDuck", (ducked) => {
+      this.ducker.setDucked(ducked);
+    });
+
     this.session.on("playbackBufferClear", () => {
+      this.ducker.reset();
       // An uninterruptable generation (speakDirect(..., uninterruptable=true))
       // keeps streaming audio from the server regardless of user speech;
       // closing it here would just make ensureGeneration() spin up a new
@@ -538,7 +552,13 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       messageStream: createPushable<MessageGeneration>(),
       functionStream: createPushable<FunctionCall>(),
       textStream: createPushable<string>(),
-      audioStream: createPushable<AudioFrame>(),
+      audioStream: createPushable<AudioFrame>({
+        onRead: (frame) => {
+          this.ducker.process(frame.data, frame.sampleRate, frame.channels);
+          return frame;
+        },
+        onEnd: () => this.ducker.reset(),
+      }),
       responseId,
       audioTranscript: "",
       uninterruptable,

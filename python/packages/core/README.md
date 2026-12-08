@@ -21,6 +21,7 @@ Shared core library for [Deepslate's](https://deepslate.eu/) realtime voice AI S
 - **`VadConfig`** — Server-side Voice Activity Detection parameters
 - **`HostedTtsConfig` / `HostedTtsMode`** — Deepslate-hosted (cloned) voice TTS configuration
 - **`ElevenLabsTtsConfig` / `ElevenLabsLocation`** — ElevenLabs TTS configuration
+- **`PlaybackDucker` / `PacedPlayout`** — Playback volume ducking and paced release of bot audio, for integrations that play the model's audio
 - **`BaseDeepslateClient`** — Low-level async WebSocket client with exponential-backoff reconnection (used internally by `DeepslateSession`)
 - **Protobuf definitions** — Compiled `.proto` bindings for the Deepslate realtime wire protocol
 
@@ -290,6 +291,36 @@ A handshake the server permanently rejects (HTTP 4xx other than 408/429 — e.g.
 
 A handshake answered with HTTP 429 (all concurrent sessions for the organization are in use) raises `ConcurrencyLimitError`, an `aiohttp.ClientError` subclass: it is retried up to `max_retries` times like any other connection failure, then delivered to `on_fatal_error`.
 
+#### Playback ducking
+
+While the server judges whether the caller is talking over the bot, it sends `on_playback_duck(True)`, and `on_playback_duck(False)` once playback can return to full volume. Some models send these, others never do. An integration that plays the bot's audio lowers it while ducked:
+
+- `PlaybackDucker` attenuates audio by 15 dB while ducked, ramping every gain change over 30 ms. `process(pcm, sample_rate, channels)` applies the gain to signed 16-bit PCM and returns it unchanged at full volume.
+- `PacedPlayout` holds one response's audio and releases it at the pace it plays, 100 ms ahead of playback, in frames of at most 20 ms. The ducker is applied as each frame is released, so a duck also lowers audio the server sent ahead of time. Use it when your audio framework buffers everything it is given: a gain applied when the audio is handed over would miss the audio already buffered.
+
+```python
+ducker = PlaybackDucker()
+playout = PacedPlayout(ducker)
+
+# in the listener
+async def on_playback_duck(self, ducked: bool) -> None:
+    ducker.set_ducked(ducked)
+
+async def on_audio_chunk(self, pcm_bytes, sample_rate, channels, transcript, turn_id=None):
+    playout.push(pcm_bytes, sample_rate, channels)
+
+async def on_playback_buffer_clear(self) -> None:
+    playout.clear()  # drops unreleased audio and ends the playout
+
+# when the response is over: playout.end()
+
+# the player
+async for frame in playout:
+    play(frame.data, frame.sample_rate, frame.channels)
+```
+
+Gain returns to full volume when a playout is cleared or its last frame is released.
+
 ---
 
 ## API Reference
@@ -337,6 +368,7 @@ Subclass this and override only the methods you need. All methods are `async` an
 | `on_response_end` | `()` | Model response ends |
 | `on_user_transcription` | `(text: str, language: str \| None, turn_id: int)` | User speech transcription result arrives |
 | `on_playback_buffer_clear` | `()` | Server cleared its audio playback buffer |
+| `on_playback_duck` | `(ducked: bool)` | Server asks to lower (`True`) or restore (`False`) the bot's playback volume while it judges whether the caller is talking over the bot |
 | `on_chat_history` | `(messages: list[ChatMessageDict])` | Chat history export received |
 | `on_conversation_query_result` | `(query_id: str, text: str)` | Side-channel query result received |
 | `on_error` | `(category: str, message: str, trace_id: str \| None)` | Server sent an error notification |

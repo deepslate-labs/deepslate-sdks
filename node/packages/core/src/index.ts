@@ -64,6 +64,8 @@ export type {
   ChatMessage,
 } from "./types.js";
 
+export { PlaybackDucker } from "./ducker.js";
+
 export { TypedEventEmitter } from "./events.js";
 export type { DeepslateSessionEvents } from "./events.js";
 

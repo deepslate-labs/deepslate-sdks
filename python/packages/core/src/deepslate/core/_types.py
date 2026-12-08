@@ -163,6 +163,13 @@ class DeepslateSessionListener:
     async def on_playback_buffer_clear(self) -> None:
         pass
 
+    async def on_playback_duck(self, ducked: bool) -> None:
+        """Called when the server asks to lower or restore the bot's playback volume.
+
+        The server ducks playback while it judges whether the caller is talking over
+        the bot. ``ducked`` is ``False`` once playback returns to full volume.
+        """
+
     async def on_chat_history(self, messages: list[ChatMessageDict]) -> None:
         pass
 

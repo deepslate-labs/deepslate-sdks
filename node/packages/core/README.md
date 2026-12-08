@@ -24,6 +24,7 @@ Shared core library for [Deepslate's](https://deepslate.eu/) realtime voice AI S
 - **`DeepslateSession`** — High-level session that manages the full WebSocket lifecycle, protobuf framing, session initialization, reconnection, and event dispatch. A typed `EventEmitter`. The primary building block for custom integrations.
 - **`DeepslateOptions` / `DeepslateModel`** — API credentials, model selection and connection configuration, with `resolveOptions()` / `optionsFromEnv()` normalizers.
 - **`VadConfig`** — Server-side Voice Activity Detection parameters.
+- **`PlaybackDucker`** — Gain stage for bot PCM that applies the `playbackDuck` event: -15 dB while ducked, with 30 ms ramps.
 - **`HostedTtsConfig` / `HostedTtsMode`** — Deepslate-hosted (cloned) voice TTS configuration.
 - **`ElevenLabsTtsConfig` / `ElevenLabsLocation`** — ElevenLabs TTS configuration (`elevenLabsConfigFromEnv()` loads from env).
 - **`BaseDeepslateClient`** — Low-level WebSocket client with exponential-backoff reconnection (used internally by `DeepslateSession`).
@@ -295,6 +296,7 @@ Subscribe with `session.on(event, listener)`. Event payloads are strongly typed 
 > never sync it straight into a conversation history.
 | `userTranscription` | `(text: string, language: string \| null, turnId: number)` | User speech transcription arrives |
 | `playbackBufferClear` | `()` | Server cleared its audio playback buffer |
+| `playbackDuck` | `(ducked: boolean)` | Server lowered (`true`) or restored (`false`) the bot's playback volume while it judges whether user speech is a barge-in |
 | `chatHistory` | `(messages: ChatMessage[])` | Chat history export received |
 | `conversationQueryResult` | `(queryId: string, text: string)` | Side-channel query result received |
 | `error` | `(category: string, message: string, traceId: string \| null)` | Server sent an error notification |

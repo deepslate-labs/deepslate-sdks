@@ -20,6 +20,7 @@ WebSocket connection.
 - **Function Tools** — Define and invoke tools using LiveKit's `llm.tool()` helper
 - **Flexible TTS** — Server-side TTS via Deepslate-hosted (cloned) voices or ElevenLabs, with automatic context truncation on interruption
 - **Automatic Interruption Handling** — Truncates the in-flight response when users interrupt
+- **Playback Ducking** — Lowers the bot's audio by 15 dB while the server judges whether the user is barging in, including audio already received but not yet played
 
 ---
 

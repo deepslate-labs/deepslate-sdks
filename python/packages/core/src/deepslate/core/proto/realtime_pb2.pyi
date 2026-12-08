@@ -505,6 +505,12 @@ class PlaybackClearBuffer(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class PlaybackDuck(_message.Message):
+    __slots__ = ("ducked",)
+    DUCKED_FIELD_NUMBER: _ClassVar[int]
+    ducked: bool
+    def __init__(self, ducked: bool = ...) -> None: ...
+
 class ResponseBegin(_message.Message):
     __slots__ = ("turn_id",)
     TURN_ID_FIELD_NUMBER: _ClassVar[int]
@@ -550,7 +556,7 @@ class ContextTruncated(_message.Message):
     def __init__(self, truncated_turn_ids: _Optional[_Iterable[int]] = ..., response_turn_id: _Optional[int] = ...) -> None: ...
 
 class ClientBoundMessage(_message.Message):
-    __slots__ = ("tool_call_request", "model_text_fragment", "model_audio_chunk", "playback_clear_buffer", "response_begin", "response_end", "chat_history", "error", "user_transcription_result", "conversation_query_result", "session_ready", "vad_analysis_frame", "vad_state_event", "context_truncated", "pong", "model_speech_progress", "turn_snapshot", "inference_complete")
+    __slots__ = ("tool_call_request", "model_text_fragment", "model_audio_chunk", "playback_clear_buffer", "response_begin", "response_end", "chat_history", "error", "user_transcription_result", "conversation_query_result", "session_ready", "vad_analysis_frame", "vad_state_event", "context_truncated", "pong", "model_speech_progress", "turn_snapshot", "inference_complete", "playback_duck")
     TOOL_CALL_REQUEST_FIELD_NUMBER: _ClassVar[int]
     MODEL_TEXT_FRAGMENT_FIELD_NUMBER: _ClassVar[int]
     MODEL_AUDIO_CHUNK_FIELD_NUMBER: _ClassVar[int]
@@ -569,6 +575,7 @@ class ClientBoundMessage(_message.Message):
     MODEL_SPEECH_PROGRESS_FIELD_NUMBER: _ClassVar[int]
     TURN_SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     INFERENCE_COMPLETE_FIELD_NUMBER: _ClassVar[int]
+    PLAYBACK_DUCK_FIELD_NUMBER: _ClassVar[int]
     tool_call_request: ToolCallRequest
     model_text_fragment: ModelTextFragment
     model_audio_chunk: ModelAudioChunk
@@ -587,4 +594,5 @@ class ClientBoundMessage(_message.Message):
     model_speech_progress: ModelSpeechProgress
     turn_snapshot: TurnSnapshot
     inference_complete: InferenceComplete
-    def __init__(self, tool_call_request: _Optional[_Union[ToolCallRequest, _Mapping]] = ..., model_text_fragment: _Optional[_Union[ModelTextFragment, _Mapping]] = ..., model_audio_chunk: _Optional[_Union[ModelAudioChunk, _Mapping]] = ..., playback_clear_buffer: _Optional[_Union[PlaybackClearBuffer, _Mapping]] = ..., response_begin: _Optional[_Union[ResponseBegin, _Mapping]] = ..., response_end: _Optional[_Union[ResponseEnd, _Mapping]] = ..., chat_history: _Optional[_Union[ChatHistory, _Mapping]] = ..., error: _Optional[_Union[SessionErrorNotification, _Mapping]] = ..., user_transcription_result: _Optional[_Union[UserTranscriptionResult, _Mapping]] = ..., conversation_query_result: _Optional[_Union[ConversationQueryResult, _Mapping]] = ..., session_ready: _Optional[_Union[SessionReady, _Mapping]] = ..., vad_analysis_frame: _Optional[_Union[VadAnalysisFrame, _Mapping]] = ..., vad_state_event: _Optional[_Union[VadStateEvent, _Mapping]] = ..., context_truncated: _Optional[_Union[ContextTruncated, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., model_speech_progress: _Optional[_Union[ModelSpeechProgress, _Mapping]] = ..., turn_snapshot: _Optional[_Union[TurnSnapshot, _Mapping]] = ..., inference_complete: _Optional[_Union[InferenceComplete, _Mapping]] = ...) -> None: ...
+    playback_duck: PlaybackDuck
+    def __init__(self, tool_call_request: _Optional[_Union[ToolCallRequest, _Mapping]] = ..., model_text_fragment: _Optional[_Union[ModelTextFragment, _Mapping]] = ..., model_audio_chunk: _Optional[_Union[ModelAudioChunk, _Mapping]] = ..., playback_clear_buffer: _Optional[_Union[PlaybackClearBuffer, _Mapping]] = ..., response_begin: _Optional[_Union[ResponseBegin, _Mapping]] = ..., response_end: _Optional[_Union[ResponseEnd, _Mapping]] = ..., chat_history: _Optional[_Union[ChatHistory, _Mapping]] = ..., error: _Optional[_Union[SessionErrorNotification, _Mapping]] = ..., user_transcription_result: _Optional[_Union[UserTranscriptionResult, _Mapping]] = ..., conversation_query_result: _Optional[_Union[ConversationQueryResult, _Mapping]] = ..., session_ready: _Optional[_Union[SessionReady, _Mapping]] = ..., vad_analysis_frame: _Optional[_Union[VadAnalysisFrame, _Mapping]] = ..., vad_state_event: _Optional[_Union[VadStateEvent, _Mapping]] = ..., context_truncated: _Optional[_Union[ContextTruncated, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., model_speech_progress: _Optional[_Union[ModelSpeechProgress, _Mapping]] = ..., turn_snapshot: _Optional[_Union[TurnSnapshot, _Mapping]] = ..., inference_complete: _Optional[_Union[InferenceComplete, _Mapping]] = ..., playback_duck: _Optional[_Union[PlaybackDuck, _Mapping]] = ...) -> None: ...

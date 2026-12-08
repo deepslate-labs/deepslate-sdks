@@ -929,6 +929,30 @@ message ChatAudioData {
 message PlaybackClearBuffer {}
 
 /*
+ * Notification to lower or restore the playback volume.
+ *
+ * Sent only in sessions with the experiment `barge-in:2`. When user speech is
+ * confirmed while the client may still play audio, the service sends
+ * `ducked: true` instead of cutting off the output, and judges whether the
+ * user wants the agent to stop. Then one of these follows:
+ *
+ * - a PlaybackClearBuffer, if the output is cut off
+ * - this message with `ducked: false`, once the service judges at a pause in
+ *   the speech that the user wants the agent to go on, or once the speech
+ *   ends while the agent goes on
+ *
+ * If the speech resumes after such a pause while the agent is still audible,
+ * the service sends `ducked: true` again.
+ *
+ * The client lowers the volume of its playback while ducked. A
+ * PlaybackClearBuffer restores the volume, and so does the end of the
+ * client's playback.
+ */
+message PlaybackDuck {
+  bool ducked = 1;
+}
+
+/*
  * Notification that the model has begun its response.
  */
 message ResponseBegin {
@@ -1075,5 +1099,6 @@ message ClientBoundMessage {
     ModelSpeechProgress model_speech_progress = 16;
     TurnSnapshot turn_snapshot = 17;
     InferenceComplete inference_complete = 18;
+    PlaybackDuck playback_duck = 23;
   }
 }
