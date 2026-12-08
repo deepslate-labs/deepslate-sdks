@@ -28,8 +28,6 @@ export interface Pushable<T> {
 export interface PushableOptions<T> {
   /** Transforms an item when the consumer reads it. */
   onRead?: (item: T) => T;
-  /** Runs once the consumer has read past the last item or cancelled the stream. */
-  onEnd?: () => void;
 }
 
 /**
@@ -65,14 +63,12 @@ export function createPushable<T>(options: PushableOptions<T> = {}): Pushable<T>
         }
 
         controller.close();
-        options.onEnd?.();
       },
       cancel() {
         closed = true;
         cancelled = true;
         backlog.length = 0;
         notify();
-        options.onEnd?.();
       },
     },
     // Items stay in the backlog until a read asks for one.

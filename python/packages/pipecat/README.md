@@ -531,7 +531,7 @@ class TranscriptLogger(FrameProcessor):  # place after transport.output()
 
 ## Playback Ducking
 
-While the server judges whether the caller is talking over the bot, it ducks playback: the bot's audio is lowered by 15 dB and returns to full volume once the server lifts the duck, clears playback or the speech ends. Some models send ducks, others never do. No configuration is needed.
+While the server judges whether the caller is talking over the bot, it ducks playback: the bot's audio is lowered by 15 dB and returns to full volume once the server lifts the duck or clears playback. Some models send ducks, others never do. No configuration is needed.
 
 To make a duck audible right away, the service pushes `TTSAudioRawFrame`s at the pace the audio plays, about 100 ms ahead of playback, in frames of 20 ms. Without pacing, the output transport would queue seconds of audio before the duck could lower it. When the server clears playback, the audio not pushed yet is dropped.
 

@@ -319,7 +319,7 @@ async for frame in playout:
     play(frame.data, frame.sample_rate, frame.channels)
 ```
 
-Gain returns to full volume when a playout is cleared or its last frame is released.
+Gain returns to full volume when the server lifts the duck or a playout is cleared.
 
 ---
 

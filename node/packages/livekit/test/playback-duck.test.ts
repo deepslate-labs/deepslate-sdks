@@ -116,17 +116,28 @@ test("a playback clear restores full volume immediately", async () => {
   assert.equal(frame!.data[0], FULL);
 });
 
-test("the next reply starts at full volume once a ducked reply has played", async () => {
+test("a duck outlasts the reply it started in", async () => {
   const { core, generations, audio } = setup();
-  audio(20);
+  audio(60);
   core.emit("responseEnd");
+  audio(60);
   core.emit("playbackDuck", true);
-  audio(20);
   core.emit("responseEnd");
 
-  const ducked = await (await frames(generations[0]!)).rest();
+  await (await frames(generations[0]!)).rest();
   const next = await (await frames(generations[1]!)).rest();
 
-  assert.ok(last(ducked[0]!) < FULL);
-  assert.equal(next[0]!.data[0], FULL);
+  assert.equal(last(next[next.length - 1]!), DUCKED);
+});
+
+test("a reconnect restores full volume", async () => {
+  const { core, generations, audio } = setup();
+  core.emit("playbackDuck", true);
+  core.emit("sessionInitialized");
+  audio(20);
+  core.emit("responseEnd");
+
+  const [frame] = await (await frames(generations[0]!)).rest();
+
+  assert.equal(frame!.data[0], FULL);
 });

@@ -148,8 +148,7 @@ class PacedPlayout:
     the next release.
 
     The ducker is applied to each frame as it is released, so a duck takes effect
-    on all audio that is not released yet. Once the last frame of an ended playout
-    is released, the ducker returns to full volume.
+    on all audio that is not released yet.
 
     A playout has one consumer, and its clock is the running event loop's.
     """
@@ -196,7 +195,6 @@ class PacedPlayout:
         while True:
             if not self._frames:
                 if self._ended:
-                    self._ducker.reset()
                     return
                 self._wake.clear()
                 await self._wake.wait()

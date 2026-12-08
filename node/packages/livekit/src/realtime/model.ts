@@ -478,6 +478,8 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     // ---- Deepslate-specific extras (not consumed by the agent loop) ----
 
     this.session.on("sessionInitialized", () => {
+      // A reconnected server never lifts a duck of the previous connection
+      this.ducker.reset();
       this.emit("session_initialized", undefined);
     });
 
@@ -557,7 +559,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
           this.ducker.process(frame.data, frame.sampleRate, frame.channels);
           return frame;
         },
-        onEnd: () => this.ducker.reset(),
       }),
       responseId,
       audioTranscript: "",

@@ -192,7 +192,22 @@ async def test_duck_lowers_audio_received_before_it_once_released() -> None:
 
     assert set(samples(first.data)) == {LOUD}
     assert set(samples(rest[-1])) == {round(LOUD * DUCKED_GAIN)}
-    assert not ducker.ducked  # the last release returns the ducker to full volume
+
+
+@pytest.mark.asyncio
+async def test_duck_outlasts_the_playout_it_started_in() -> None:
+    ducker = PlaybackDucker()
+    first, second = PacedPlayout(ducker), PacedPlayout(ducker)
+    first.push(tone(60), RATE, 1)
+    first.end()
+    second.push(tone(60), RATE, 1)
+    second.end()
+
+    ducker.set_ducked(True)
+    [frame async for frame in first]
+    later = [frame.data async for frame in second]
+
+    assert set(samples(later[-1])) == {round(LOUD * DUCKED_GAIN)}
 
 
 @pytest.mark.asyncio
