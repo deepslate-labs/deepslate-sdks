@@ -269,16 +269,15 @@ class DeepslateSession:
         ``InitializeSessionRequest`` and before any audio data — so the server
         never auto-transitions to *Active* with an empty tool list.
 
-        If the session is already initialized the update is sent immediately.
+        If the session is already initialized the update is sent immediately,
+        and an empty list removes all tools from the server.
         The full list is always re-sent on every reconnect via ``_current_tools``
         so callers do not need to replay it.
         """
         self._current_tools = tools
         if not self._session_initialized:
             return
-        msg = self._build_update_tools_msg(tools)
-        if msg is not None:
-            await self._send_queue.put(msg)
+        await self._send_queue.put(self._build_update_tools_msg(tools))
 
     async def reconfigure(
         self,
@@ -397,6 +396,7 @@ class DeepslateSession:
             # Reconnect after a prior successful session: drop the stale
             # per-connection buffer (e.g. audio queued mid-disconnect).
             self._pending_before_init.clear()
+            self._pending_query_ids.clear()
             self._fail_pending_chat_history(
                 ConnectionError(
                     "DeepslateSession: connection reset before chat "
@@ -407,16 +407,19 @@ class DeepslateSession:
             # Not yet successfully initialized (first connect, incl. retries):
             # keep deliberate control messages (e.g. a trigger_inference from a
             # "speak first" generate_reply) queued before the socket connected —
-            # they flush on session_ready. Drop buffered audio/text user_input:
-            # it's the stream head and its packet ids would collide with
-            # post-connect frames. Without this, an early generate_reply is
-            # silently lost (no reply ever arrives).
-            self._pending_before_init = [
-                m
-                for m in self._pending_before_init
-                if m.WhichOneof("payload") != "user_input"
-            ]
-        self._pending_query_ids.clear()
+            # they flush on session_ready. Drop buffered audio: it's the stream
+            # head and its packet ids would collide with post-connect frames.
+            # Keep explicit text, renumbered so its ids can't collide either.
+            # Without this, an early generate_reply is silently lost (no reply
+            # ever arrives).
+            kept: list[proto.ServiceBoundMessage] = []
+            for m in self._pending_before_init:
+                if m.WhichOneof("payload") == "user_input":
+                    if m.user_input.WhichOneof("input") != "text_data":
+                        continue
+                    m.user_input.packet_id = self._next_packet_id()
+                kept.append(m)
+            self._pending_before_init = kept
         # Replace with a fresh queue; the previous send loop has already been
         # cancelled before _run_ws is called again.
         self._send_queue = asyncio.Queue()
@@ -463,9 +466,9 @@ class DeepslateSession:
             )
 
         if self._current_tools:
-            tools_msg = self._build_update_tools_msg(self._current_tools)
-            if tools_msg is not None:
-                await self._send_queue.put(tools_msg)
+            await self._send_queue.put(
+                self._build_update_tools_msg(self._current_tools)
+            )
 
     async def _enqueue_or_buffer(self, msg: proto.ServiceBoundMessage) -> None:
         """Route a message to the send queue or the pre-init buffer."""
@@ -476,9 +479,7 @@ class DeepslateSession:
 
     def _build_update_tools_msg(
         self, tools: list[FunctionToolDict]
-    ) -> Optional[proto.ServiceBoundMessage]:
-        if not tools:
-            return None
+    ) -> proto.ServiceBoundMessage:
         tool_definitions = []
         for tool in tools:
             func = tool.get("function", {})
