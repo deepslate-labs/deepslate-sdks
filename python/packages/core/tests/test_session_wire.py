@@ -89,23 +89,24 @@ async def _disconnect(task: asyncio.Task) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-def test_text_sent_before_first_connect_reaches_server_with_unique_packet_id():
+def test_text_sent_before_first_connect_reaches_server_with_its_packet_id():
     async def main():
         session = _session()
         await session.send_audio(b"\0\0" * 160, 16000, 1)
-        await session.send_text("Where is my order?")
+        text_id = await session.send_text("Where is my order?")
         ws, task = await _connect(session)
         await session.send_audio(b"\0\0" * 160, 24000, 1)
         await _settle()
         await _disconnect(task)
-        return ws
+        return ws, text_id
 
-    ws = asyncio.run(main())
+    ws, text_id = asyncio.run(main())
     assert ws.sent[0].WhichOneof("payload") == "initialize_session_request"
     inputs = ws.payloads("user_input")
     assert [i.WhichOneof("input") for i in inputs] == ["text_data", "audio_data"]
     assert inputs[0].text_data.data == "Where is my order?"
-    assert inputs[0].packet_id != inputs[1].packet_id
+    assert inputs[0].packet_id == text_id
+    assert inputs[1].packet_id > text_id
 
 
 def test_query_sent_before_first_connect_resolves_with_its_id():

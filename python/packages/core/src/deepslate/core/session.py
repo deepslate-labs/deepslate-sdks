@@ -376,13 +376,16 @@ class DeepslateSession:
             )
         else:
             # Buffered audio would collide with post-connect packet ids, so it is
-            # dropped. Text and control messages are kept, text with new ids.
+            # dropped. Text and control messages are kept, and new ids start
+            # above the kept text's ids.
             kept: list[proto.ServiceBoundMessage] = []
             for m in self._pending_before_init:
                 if m.WhichOneof("payload") == "user_input":
                     if m.user_input.WhichOneof("input") != "text_data":
                         continue
-                    m.user_input.packet_id = self._next_packet_id()
+                    self._packet_id_counter = max(
+                        self._packet_id_counter, m.user_input.packet_id
+                    )
                 kept.append(m)
             self._pending_before_init = kept
         self._send_queue = asyncio.Queue()
