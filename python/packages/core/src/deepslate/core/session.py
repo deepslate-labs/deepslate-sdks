@@ -239,12 +239,16 @@ class DeepslateSession:
         """Sends ``result`` as the response to the tool call ``call_id``.
 
         A string result is sent as is. Any other result is encoded as JSON.
+        The response is dropped while the session is not initialized.
         """
         import json
 
+        # The server rejects a response to a call from a previous connection
+        if not self._session_initialized:
+            return
         result_str = result if isinstance(result, str) else json.dumps(result)
         response = proto.ToolCallResponse(id=call_id, result=result_str)
-        await self._enqueue_or_buffer(
+        await self._send_queue.put(
             proto.ServiceBoundMessage(tool_call_response=response)
         )
 
@@ -346,11 +350,17 @@ class DeepslateSession:
         )
 
     async def report_playback_position(self, bytes_played: int, turn_id: int) -> None:
-        """Reports how many bytes of the assistant turn ``turn_id`` have been played."""
+        """Reports how many bytes of the assistant turn ``turn_id`` have been played.
+
+        The report is dropped while the session is not initialized.
+        """
+        # Turn ids restart on a new connection, so an old report could cut a new turn
+        if not self._session_initialized:
+            return
         report = proto.PlaybackPositionReport(
             bytes_played=bytes_played, turn_id=turn_id
         )
-        await self._enqueue_or_buffer(
+        await self._send_queue.put(
             proto.ServiceBoundMessage(playback_position_report=report)
         )
 
@@ -477,10 +487,10 @@ class DeepslateSession:
         await self._fire(self._listener.on_fatal_error(e))
 
     async def _on_connecting(self) -> None:
+        self._reset_state()
         await self._fire(self._listener.on_connecting())
 
     async def _run_ws(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        self._reset_state()
         self._ws = ws
         closing = False
         logger.info(
