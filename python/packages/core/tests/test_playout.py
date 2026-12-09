@@ -211,7 +211,7 @@ async def test_duck_outlasts_the_playout_it_started_in() -> None:
 
 
 @pytest.mark.asyncio
-async def test_clear_drops_the_backlog_and_restores_full_volume() -> None:
+async def test_clear_drops_the_backlog() -> None:
     ducker = PlaybackDucker()
     playout = PacedPlayout(ducker)
     playout.push(tone(1000), RATE, 1)
@@ -223,7 +223,6 @@ async def test_clear_drops_the_backlog_and_restores_full_volume() -> None:
     playout.push(tone(100), RATE, 1)
 
     assert [frame async for frame in frames] == []
-    assert not ducker.ducked
 
 
 @pytest.mark.asyncio

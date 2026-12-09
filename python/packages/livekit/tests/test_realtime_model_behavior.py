@@ -611,6 +611,21 @@ async def test_next_reply_starts_at_full_volume(connect) -> None:
     assert set(peaks(await h.generations[1].frames())) == {10000}
 
 
+async def test_local_interrupt_keeps_the_duck(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 1)
+    await s.on_playback_duck(True)
+    s.interrupt()
+    await s.on_response_begin(2)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 2)
+    await s.on_model_speech_progress(2, "", len(loud(0.1)), True)
+    await s.on_response_end(2)
+
+    assert peaks(await h.generations[1].frames())[-1] == 1778
+
+
 # ----------------------------------------------------------------- Tool calls
 
 

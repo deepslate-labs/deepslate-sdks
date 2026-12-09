@@ -179,10 +179,9 @@ class PacedPlayout:
         self._wake.set()
 
     def clear(self) -> None:
-        """Drops the unreleased audio, ends the playout and returns the ducker to full volume."""
+        """Drops the unreleased audio and ends the playout."""
         self._frames.clear()
         self._ended = True
-        self._ducker.reset()
         self._wake.set()
 
     def __aiter__(self) -> AsyncIterator[PcmFrame]:

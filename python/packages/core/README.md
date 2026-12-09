@@ -311,6 +311,7 @@ async def on_audio_chunk(self, pcm_bytes, sample_rate, channels, transcript, tur
 
 async def on_playback_buffer_clear(self) -> None:
     playout.clear()  # drops unreleased audio and ends the playout
+    ducker.reset()
 
 # when the response is over: playout.end()
 
@@ -319,7 +320,7 @@ async for frame in playout:
     play(frame.data, frame.sample_rate, frame.channels)
 ```
 
-Gain returns to full volume when the server lifts the duck or a playout is cleared.
+Gain returns to full volume when the server lifts the duck or `ducker.reset()` is called. Clearing a playout leaves the ducker as it is.
 
 ---
 
