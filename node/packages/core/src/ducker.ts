@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/** The gain applied while ducked: 15 dB of attenuation. */
 const DUCK_GAIN = 10 ** (-15 / 20);
 
 const RAMP_SECONDS = 0.03;
@@ -55,8 +54,7 @@ export class PlaybackDucker {
   /**
    * Applies the current gain to interleaved signed 16-bit PCM in place.
    *
-   * A ramp in progress advances by one step per sample frame. At unity gain
-   * with no ramp in progress, `pcm` is left untouched.
+   * A ramp in progress advances by one step per sample frame.
    */
   process(pcm: Int16Array, sampleRate: number, channels: number): void {
     if (!this.ramping && this.gain === 1) return;
@@ -76,7 +74,6 @@ export class PlaybackDucker {
         }
       }
 
-      // Gain never exceeds 1, so the result stays within int16 range.
       for (let c = 0; c < channels; c++, i++) pcm[i] = Math.round(pcm[i] * this.gain);
     }
   }

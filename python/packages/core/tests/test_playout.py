@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Playback ducking: the duck event, the ducker's gain and the paced playout."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,7 @@ from deepslate.core import (
 from deepslate.core.playout import DUCKED_GAIN
 from deepslate.core.proto import realtime_pb2 as proto
 
-RATE = 1000  # one sample frame per millisecond keeps the ramp arithmetic readable
+RATE = 1000
 LOUD = 10000
 
 
@@ -41,9 +39,6 @@ def tone(ms: int, channels: int = 1, value: int = LOUD) -> bytes:
 
 def samples(pcm: bytes) -> list[int]:
     return array("h", pcm).tolist()
-
-
-# ------------------------------------------------------------------ Duck event
 
 
 @pytest.mark.asyncio
@@ -66,9 +61,6 @@ async def test_playback_duck_message_reaches_the_listener() -> None:
         )
 
     assert seen == [True, False]
-
-
-# ---------------------------------------------------------------------- Ducker
 
 
 def test_full_volume_passes_audio_through_unchanged() -> None:
@@ -136,11 +128,7 @@ def test_reset_returns_to_full_volume_immediately() -> None:
     assert not ducker.ducked
 
 
-# --------------------------------------------------------------------- Playout
-
-
 async def collect(playout: PacedPlayout) -> list[tuple[float, bytes]]:
-    """Returns each released frame with its release time relative to the call."""
     loop = asyncio.get_running_loop()
     start = loop.time()
     return [(loop.time() - start, frame.data) async for frame in playout]
@@ -149,7 +137,7 @@ async def collect(playout: PacedPlayout) -> list[tuple[float, bytes]]:
 @pytest.mark.asyncio
 async def test_playout_releases_20_ms_frames_100_ms_ahead_of_playback() -> None:
     playout = PacedPlayout(PlaybackDucker())
-    pcm = bytes(range(256)) * 4 * 3  # 3072 bytes, 192 ms at 8 kHz
+    pcm = bytes(range(256)) * 4 * 3
     playout.push(pcm, 8000, 1)
     playout.end()
 
@@ -172,7 +160,6 @@ async def test_playout_resumes_pacing_after_running_dry() -> None:
     playout.end()
     released = await consumer
 
-    # The second push starts a new playback stretch, so its first 100 ms go out at once
     second = [at for at, _ in released[2:]]
     assert second[4] == pytest.approx(second[0], abs=0.015)
     assert second[6] == pytest.approx(second[0] + 0.02, abs=0.015)

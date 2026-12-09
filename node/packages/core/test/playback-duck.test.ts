@@ -12,13 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/**
- * Tests for playback ducking: DeepslateSession emits the server's duck state,
- * and PlaybackDucker applies the gain contract to PCM.
- *
- * Run: node --import tsx --test test/playback-duck.test.ts
- */
-
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -27,7 +20,6 @@ import { ClientBoundMessageSchema, type ClientBoundMessage } from "@deepslate-la
 
 import { DeepslateSession, PlaybackDucker } from "../src/index.js";
 
-// 1 kHz makes the 30 ms ramp exactly 30 sample frames.
 const RATE = 1000;
 const DUCK = 10 ** (-15 / 20);
 const FULL = 10000;

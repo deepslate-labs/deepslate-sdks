@@ -401,12 +401,11 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
 
     this.session.on("audioChunk", (pcm, sampleRate, channels, transcript) => {
       const gen = this.ensureGeneration();
-      // Short frames let a duck reach audio soon after it arrives.
       const frameBytes = Math.max(channels, 1) * 2;
       const maxBytes = Math.max(1, Math.floor(sampleRate * MAX_FRAME_SECONDS)) * frameBytes;
       for (let start = 0; start < pcm.byteLength; start += maxBytes) {
-        // AudioFrame hands its whole backing buffer to the native side, so
-        // every frame gets a buffer of its own.
+        // AudioFrame sends its whole backing buffer to the native side and
+        // ignores the byte offset, so every frame needs a buffer of its own.
         const int16 = new Int16Array(pcm.slice(start, start + maxBytes).buffer);
         const samplesPerChannel = int16.length / Math.max(channels, 1);
         gen.audioStream.push(
@@ -478,7 +477,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     // ---- Deepslate-specific extras (not consumed by the agent loop) ----
 
     this.session.on("sessionInitialized", () => {
-      // A reconnected server never lifts a duck of the previous connection
       this.ducker.reset();
       this.emit("session_initialized", undefined);
     });

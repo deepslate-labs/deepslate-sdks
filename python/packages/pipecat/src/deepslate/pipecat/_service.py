@@ -95,7 +95,6 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         self._deferred_end: Optional[int] = None
         self._tool_called = False
         self._ducker = PlaybackDucker()
-        # The playout of the current stretch of speech, open until the speech stops
         self._playout: PacedPlayout | None = None
         self._playout_tasks: list[asyncio.Task[None]] = []
         self._tts_started = False
@@ -252,7 +251,6 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         self._ducker.set_ducked(ducked)
 
     async def _play(self, playout: PacedPlayout, previous: asyncio.Task[None] | None) -> None:
-        """Pushes one stretch of speech once the previous one is pushed."""
         if previous is not None:
             await asyncio.wait([previous])
         async for frame in playout:
@@ -311,13 +309,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
             await self._push_response_end()
 
     async def _stop_speaking(self) -> None:
-        """Ends the current stretch of speech once its received audio is pushed."""
         if self._playout is not None:
             self._playout.end()
             self._playout = None
 
     async def _drop_playout(self) -> None:
-        """Drops all audio not pushed yet."""
         if self._playout is not None:
             self._playout.clear()
             self._playout = None

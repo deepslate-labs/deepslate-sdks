@@ -47,8 +47,9 @@ export type DeepslateSessionEvents = {
   /** The playback buffer should be cleared (user started speaking). */
   playbackBufferClear: () => void;
   /**
-   * The server lowered (`true`) or restored (`false`) the bot's playback
-   * volume while it judges whether user speech is a barge-in.
+   * The server ducked or restored the bot's playback volume. It ducks playback
+   * while it judges whether user speech is a barge-in, and `ducked` is `true`
+   * until it restores the volume.
    */
   playbackDuck: (ducked: boolean) => void;
   /** An exported chat history arrived. */

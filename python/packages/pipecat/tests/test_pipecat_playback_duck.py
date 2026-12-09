@@ -4,12 +4,6 @@
 # SPDX-License-Identifier: Apache 2.0
 #
 
-"""Tests for playback ducking and paced audio in the Pipecat service.
-
-Model audio is pushed at the pace it plays, about 100 ms ahead, so a duck
-lowers the audio the server sent ahead of time and a playback clear drops it.
-"""
-
 from __future__ import annotations
 
 import asyncio

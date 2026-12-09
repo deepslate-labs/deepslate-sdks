@@ -27,16 +27,13 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 DUCKED_GAIN = 10 ** (-15 / 20)
-"""The linear gain of ducked playback, 15 dB below full volume."""
 
 GAIN_RAMP_SECONDS = 0.03
-"""The duration of a gain change."""
 
 PLAYOUT_LEAD_SECONDS = 0.1
 """How far ahead of its playback time a paced frame is released."""
 
 MAX_FRAME_SECONDS = 0.02
-"""The longest frame a paced playout releases."""
 
 _INT16_MIN = -32768
 _INT16_MAX = 32767
@@ -77,11 +74,7 @@ class PlaybackDucker:
         self._ramp_left = 0.0
 
     def process(self, pcm: bytes, sample_rate: int, channels: int) -> bytes:
-        """Applies the gain to ``pcm`` and advances a ramp in progress by its duration.
-
-        At full volume with no ramp in progress, ``pcm`` is returned as is.
-        Scaled samples are clamped to the 16-bit range.
-        """
+        """Applies the gain to ``pcm`` and advances a ramp in progress by its duration."""
         if self._gain == 1.0 and self._target == 1.0:
             return pcm
 
@@ -143,14 +136,14 @@ class PacedPlayout:
 
     Iterating the playout yields the pushed audio in frames of at most 20 ms. Each
     frame is released 100 ms before it starts playing, so the first 100 ms go out
-    immediately. Playback is assumed to start with the first release and to run
-    without gaps. If the pushed audio runs out, playback is assumed to resume with
-    the next release.
+    immediately. The playout assumes that playback starts with the first release
+    and runs without gaps. If the pushed audio runs out, it assumes that playback
+    resumes with the next release.
 
     The ducker is applied to each frame as it is released, so a duck takes effect
     on all audio that is not released yet.
 
-    A playout has one consumer, and its clock is the running event loop's.
+    A playout has one consumer. It uses the running event loop's clock.
     """
 
     def __init__(self, ducker: PlaybackDucker) -> None:
@@ -202,7 +195,6 @@ class PacedPlayout:
             now = loop.time()
             if playback_end is None or playback_end < now:
                 playback_end = now
-            # Each wait is at most one frame long, so a clear is noticed within a frame
             delay = playback_end - PLAYOUT_LEAD_SECONDS - now
             if delay > 0:
                 await asyncio.sleep(delay)

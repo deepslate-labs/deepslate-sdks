@@ -71,7 +71,7 @@ export function createPushable<T>(options: PushableOptions<T> = {}): Pushable<T>
         notify();
       },
     },
-    // Items stay in the backlog until a read asks for one.
+    // With a high-water mark of 0, the stream pulls an item only when the consumer reads.
     { highWaterMark: 0 },
   );
 

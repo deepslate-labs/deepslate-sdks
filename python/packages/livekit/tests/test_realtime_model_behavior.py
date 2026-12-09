@@ -476,7 +476,6 @@ async def test_playback_clear_drops_audio_not_yet_released(connect) -> None:
 
     await h.session.on_playback_buffer_clear()
 
-    # 0.51 s of playback plus the 0.1 s lead, in 20 ms frames
     assert sum(frame.duration for frame in await player) == pytest.approx(0.62)
 
 
