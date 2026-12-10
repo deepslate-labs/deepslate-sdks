@@ -379,6 +379,7 @@ class DeepslateRealtimeSession(
 
         self._speech_starting_at: float | None = None
         self._user_turn_started_at: float | None = None
+        self._user_speaking = False
 
         self._pending_queries: dict[str, asyncio.Future[str]] = {}
         self._was_ready = False
@@ -728,6 +729,7 @@ class DeepslateRealtimeSession(
         self._last_turn_id = None
         self._speech_starting_at = None
         self._user_turn_started_at = None
+        self._user_speaking = False
         self._ducker.reset()
         self._connection_attempt_started_at = time.monotonic()
 
@@ -897,10 +899,12 @@ class DeepslateRealtimeSession(
         self._user_turn_started_at = None
 
     async def on_playback_buffer_clear(self) -> None:
+        # The server also clears at the start of a turn, for example after a typed message
+        barge_in = self._user_speaking or self._ducker.ducked
         self._ducker.reset()
         open_gens = list(self._generations.values())
         protected = any(gen.uninterruptable and not self._audio_drained(gen) for gen in open_gens)
-        if not protected:
+        if barge_in and not protected:
             self.emit("input_speech_started", InputSpeechStartedEvent())
             for gen in open_gens:
                 self._settle_generation(gen, cancelled=True)
@@ -965,6 +969,7 @@ class DeepslateRealtimeSession(
         session_time_ms: int,
         packet_id: int,
     ) -> None:
+        self._user_speaking = to_state != "SILENCE"
         if to_state == "SPEECH_STARTING":
             self._speech_starting_at = time.time()
         elif from_state == "SPEECH_STARTING" and to_state == "SPEECH":

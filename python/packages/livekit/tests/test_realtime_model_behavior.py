@@ -474,9 +474,36 @@ async def test_playback_clear_drops_audio_not_yet_released(connect) -> None:
     player = asyncio.create_task(h.generations[0].frames())
     await asyncio.sleep(0.51)
 
-    await h.session.on_playback_buffer_clear()
+    await h.barge_in()
 
     assert sum(frame.duration for frame in await player) == pytest.approx(0.62)
+
+
+async def test_playback_clear_without_user_speech_does_not_interrupt(connect) -> None:
+    h = connect()
+    s = h.session
+    await h.speak(3, "Rome.", 0.5)
+    [gen] = h.generations
+
+    await s.on_playback_buffer_clear()
+
+    assert not gen.settled
+    assert h.events["input_speech_started"] == []
+
+
+async def test_playback_clear_while_ducked_interrupts_after_the_speech_ended(connect) -> None:
+    h = connect()
+    s = h.session
+    await h.speak(1, "Hello there.", 0.5)
+    [gen] = h.generations
+    await s.on_vad_state_event("SILENCE", "SPEECH_STARTING", 0, 1)
+    await s.on_playback_duck(True)
+    await s.on_vad_state_event("SPEECH_STARTING", "SILENCE", 0, 2)
+
+    await s.on_playback_buffer_clear()
+
+    assert gen.settled
+    assert len(h.events["input_speech_started"]) == 1
 
 
 async def test_playback_clear_does_not_cancel_uninterruptable_direct_speech(connect) -> None:
