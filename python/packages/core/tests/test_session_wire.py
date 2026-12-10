@@ -76,6 +76,12 @@ async def _settle() -> None:
 
 async def _connect(session: DeepslateSession) -> tuple[_FakeWs, asyncio.Task]:
     """Run one connection on a fake socket and complete the handshake."""
+    await session._on_connecting()
+    return await _open(session)
+
+
+async def _open(session: DeepslateSession) -> tuple[_FakeWs, asyncio.Task]:
+    """Open the socket of a connection attempt and complete the handshake."""
     ws = _FakeWs()
     task = asyncio.create_task(session._run_ws(ws))  # type: ignore[arg-type]
     await _settle()
@@ -144,3 +150,46 @@ def test_clearing_tools_on_initialized_session_sends_empty_update():
     ws = asyncio.run(main())
     updates = ws.payloads("update_tool_definitions_request")
     assert [len(u.tool_definitions) for u in updates] == [1, 0]
+
+
+def test_query_sent_during_reconnect_handshake_resolves():
+    async def main():
+        listener = _Listener()
+        session = _session(listener)
+        _, task = await _connect(session)
+        await _disconnect(task)
+        await session._on_connecting()
+        await session.send_conversation_query("q1", prompt="Summarize")
+        ws, task = await _open(session)
+        ws.push(
+            proto.ClientBoundMessage(
+                conversation_query_result=proto.ConversationQueryResult(text="summary")
+            )
+        )
+        await _settle()
+        await _disconnect(task)
+        return ws, listener
+
+    ws, listener = asyncio.run(main())
+    assert len(ws.payloads("conversation_query")) == 1
+    assert listener.query_results == [("q1", "summary")]
+
+
+def test_tool_responses_and_playback_reports_are_dropped_during_reconnect():
+    async def main():
+        session = _session()
+        _, task = await _connect(session)
+        await _disconnect(task)
+        await session._on_connecting()
+        await session.send_tool_response("call_1", "done")
+        await session.report_playback_position(bytes_played=480, turn_id=1)
+        ws, task = await _open(session)
+        await session.send_text("Hello")
+        await _settle()
+        await _disconnect(task)
+        return ws
+
+    ws = asyncio.run(main())
+    assert ws.payloads("tool_call_response") == []
+    assert ws.payloads("playback_position_report") == []
+    assert [i.text_data.data for i in ws.payloads("user_input")] == ["Hello"]
