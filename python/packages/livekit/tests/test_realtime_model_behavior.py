@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -97,7 +98,6 @@ class Generation:
             self.event.message_stream.closed
             and self.event.function_stream.closed
             and self.message.text_stream.closed
-            and self.message.audio_stream.closed
         )
 
     async def text_chunks(self) -> list[str]:
@@ -108,7 +108,6 @@ class Generation:
         return "".join(await self.text_chunks())
 
     async def frames(self) -> list[rtc.AudioFrame]:
-        assert self.message.audio_stream.closed
         return [frame async for frame in self.message.audio_stream]
 
     def calls(self) -> list[FunctionCall]:
@@ -198,6 +197,7 @@ class Harness:
     async def barge_in(self) -> None:
         await self.session.on_vad_state_event("SILENCE", "SPEECH_STARTING", 0, 1)
         await self.session.on_vad_state_event("SPEECH_STARTING", "SPEECH", 0, 2)
+        await self.session.on_playback_buffer_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -302,9 +302,8 @@ async def test_audio_turn_settles_on_final_snapshot_after_full_playback(connect)
     assert [(c.start_time, c.end_time) for c in chunks] == [(0.0, 0.1), (0.1, 0.2)]
     frames = await gen.frames()
     assert [(f.sample_rate, f.num_channels, f.samples_per_channel) for f in frames] == [
-        (SAMPLE_RATE, 1, 2400),
-        (SAMPLE_RATE, 1, 2400),
-    ]
+        (SAMPLE_RATE, 1, 480)
+    ] * 10
     assert [m.cancelled for m in h.generation_metrics()] == [False]
 
 
@@ -431,7 +430,6 @@ async def test_text_only_turn_settles_on_response_end(connect) -> None:
     await s.on_text_fragment("there.", 1)
     [gen] = h.generations
     assert await gen.message.modalities == ["text"]
-    assert gen.message.audio_stream.closed
     assert not gen.settled
 
     await s.on_response_end(1)
@@ -453,23 +451,62 @@ async def test_settled_turn_without_text_ends_its_text_stream_with_empty_chunk(c
 # ------------------------------------------------------- Interrupting turns
 
 
-async def test_vad_barge_in_cancels_open_generation(connect) -> None:
+async def test_playback_clear_cancels_open_generation(connect) -> None:
     h = connect()
     s = h.session
     await h.speak(1, "Hello there.", 0.5)
     [gen] = h.generations
 
     await s.on_vad_state_event("SILENCE", "SPEECH_STARTING", 0, 1)
+    await s.on_vad_state_event("SPEECH_STARTING", "SPEECH", 0, 2)
     assert not gen.settled
     assert h.events["input_speech_started"] == []
 
-    await s.on_vad_state_event("SPEECH_STARTING", "SPEECH", 0, 2)
+    await s.on_playback_buffer_clear()
     assert gen.settled
     assert len(h.events["input_speech_started"]) == 1
     assert [m.cancelled for m in h.generation_metrics()] == [True]
 
 
-async def test_vad_barge_in_does_not_cancel_uninterruptable_direct_speech(connect) -> None:
+async def test_playback_clear_drops_audio_not_yet_released(connect) -> None:
+    h = connect()
+    await h.speak(1, "Hello there.", 2.0)
+    player = asyncio.create_task(h.generations[0].frames())
+    await asyncio.sleep(0.51)
+
+    await h.barge_in()
+
+    assert sum(frame.duration for frame in await player) == pytest.approx(0.62)
+
+
+async def test_playback_clear_without_user_speech_does_not_interrupt(connect) -> None:
+    h = connect()
+    s = h.session
+    await h.speak(3, "Rome.", 0.5)
+    [gen] = h.generations
+
+    await s.on_playback_buffer_clear()
+
+    assert not gen.settled
+    assert h.events["input_speech_started"] == []
+
+
+async def test_playback_clear_while_ducked_interrupts_after_the_speech_ended(connect) -> None:
+    h = connect()
+    s = h.session
+    await h.speak(1, "Hello there.", 0.5)
+    [gen] = h.generations
+    await s.on_vad_state_event("SILENCE", "SPEECH_STARTING", 0, 1)
+    await s.on_playback_duck(True)
+    await s.on_vad_state_event("SPEECH_STARTING", "SILENCE", 0, 2)
+
+    await s.on_playback_buffer_clear()
+
+    assert gen.settled
+    assert len(h.events["input_speech_started"]) == 1
+
+
+async def test_playback_clear_does_not_cancel_uninterruptable_direct_speech(connect) -> None:
     h = connect()
     s = h.session
     await s.speak_direct("Please hold.", include_in_history=False, uninterruptable=True)
@@ -539,6 +576,80 @@ async def test_interrupt_cancels_open_generations(connect) -> None:
 
     assert all(gen.settled for gen in h.generations)
     assert [m.cancelled for m in h.generation_metrics()] == [True, True]
+
+
+# ------------------------------------------------------------------- Ducking
+
+
+def loud(seconds: float) -> bytes:
+    return array("h", [10000] * round(seconds * SAMPLE_RATE)).tobytes()
+
+
+def peaks(frames: list[rtc.AudioFrame]) -> list[int]:
+    return [max(abs(s) for s in array("h", bytes(f.data))) for f in frames]
+
+
+async def test_duck_lowers_audio_already_received(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_audio_chunk(loud(1.0), SAMPLE_RATE, 1, None, 1)
+    frames = aiter(h.generations[0].message.audio_stream)
+    before = await anext(frames)
+
+    await s.on_playback_duck(True)
+    await s.on_model_speech_progress(1, "", len(loud(1.0)), True)
+    await s.on_response_end(1)
+    after = [frame async for frame in frames]
+
+    assert peaks([before]) == [10000]
+    assert set(peaks(after[2:])) == {1778}
+
+
+async def test_duck_release_returns_to_full_volume(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_audio_chunk(loud(0.5), SAMPLE_RATE, 1, None, 1)
+    await s.on_playback_duck(True)
+    frames = aiter(h.generations[0].message.audio_stream)
+    ducked = [await anext(frames) for _ in range(5)]
+
+    await s.on_playback_duck(False)
+    restored = [await anext(frames) for _ in range(5)]
+
+    assert peaks(ducked)[-1] == 1778
+    assert peaks(restored)[-1] == 10000
+
+
+async def test_next_reply_starts_at_full_volume(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 1)
+    await s.on_playback_duck(True)
+    await s.on_playback_buffer_clear()
+    await s.on_response_begin(2)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 2)
+    await s.on_model_speech_progress(2, "", len(loud(0.1)), True)
+    await s.on_response_end(2)
+
+    assert set(peaks(await h.generations[1].frames())) == {10000}
+
+
+async def test_local_interrupt_keeps_the_duck(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 1)
+    await s.on_playback_duck(True)
+    s.interrupt()
+    await s.on_response_begin(2)
+    await s.on_audio_chunk(loud(0.1), SAMPLE_RATE, 1, None, 2)
+    await s.on_model_speech_progress(2, "", len(loud(0.1)), True)
+    await s.on_response_end(2)
+
+    assert peaks(await h.generations[1].frames())[-1] == 1778
 
 
 # ----------------------------------------------------------------- Tool calls
@@ -656,7 +767,7 @@ async def test_missing_turn_id_falls_back_to_the_last_turn(connect) -> None:
     latest = h.generations[1]
     assert latest.settled
     assert await latest.text() == "Hi."
-    assert len(await latest.frames()) == 1
+    assert sum(f.samples_per_channel for f in await latest.frames()) == 2400
     assert [c.call_id for c in latest.calls()] == ["call_1"]
 
 

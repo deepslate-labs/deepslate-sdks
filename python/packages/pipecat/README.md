@@ -17,6 +17,7 @@ Pipecat plugin for [Deepslate's](https://deepslate.eu/) realtime speech-to-speec
 - **Function Calling** — Full tool/function calling support via Pipecat's `register_function` API
 - **Flexible TTS** — Choose server-side Deepslate-hosted (cloned) voice TTS, ElevenLabs TTS, or any downstream Pipecat TTS service
 - **Automatic Interruption Handling** — Native support for interruptions with buffer clearing
+- **Playback Ducking** — Lowers the bot's voice while the server judges whether the caller is talking over it
 - **Dynamic Context Injection** — Append user or system messages to an active session mid-conversation via `LLMMessagesAppendFrame`
 - **Frame-based Architecture** — Seamless integration with Pipecat's pipeline model
 - **Dynamic Audio Configuration** — Automatically adapts to audio format changes at runtime
@@ -528,6 +529,14 @@ class TranscriptLogger(FrameProcessor):  # place after transport.output()
 
 ---
 
+## Playback Ducking
+
+While the server judges whether the caller is talking over the bot, it ducks playback: the bot's audio is lowered by 15 dB and returns to full volume once the server lifts the duck or clears playback. Some models send ducks, others never do. No configuration is needed.
+
+To make a duck audible right away, the service pushes `TTSAudioRawFrame`s at the pace the audio plays, about 100 ms ahead of playback, in frames of 20 ms. Without pacing, the output transport would queue seconds of audio before the duck could lower it. When the server clears playback, the audio not pushed yet is dropped.
+
+---
+
 ## Frame Reference
 
 **Input frames consumed by `DeepslateRealtimeLLMService`:**
@@ -551,7 +560,7 @@ class TranscriptLogger(FrameProcessor):  # place after transport.output()
 | `DeepslateModelTranscriptionFrame` | Text that became audible, paced to playback (see [Live Transcripts](#live-transcripts)) |
 | `DeepslateTurnSnapshotFrame` | The server's authoritative content of one turn |
 | `DeepslateUserTranscriptionFrame` | User speech transcription (a `TranscriptionFrame`) |
-| `TTSAudioRawFrame` | PCM audio output (only with server-side TTS configured) |
+| `TTSAudioRawFrame` | PCM audio output (only with server-side TTS configured), pushed at playback pace in frames of 20 ms (see [Playback Ducking](#playback-ducking)) |
 | `TTSStartedFrame` / `TTSStoppedFrame` | Mark the start and end of the model's speech. The output transport then sends `BotStartedSpeakingFrame`, and sends `BotStoppedSpeakingFrame` once the audio has played. A tool turn and its answer share one start and one stop |
 | `InterruptionFrame` | User interrupted — signals buffer clearing |
 | `FunctionCallRequestFrame` | Request to execute a function tool |

@@ -660,6 +660,9 @@ class DeepslateSession:
         elif payload_type == "playback_clear_buffer":
             await self._fire(self._listener.on_playback_buffer_clear())
 
+        elif payload_type == "playback_duck":
+            await self._fire(self._listener.on_playback_duck(msg.playback_duck.ducked))
+
         elif payload_type == "tool_call_request":
             req = msg.tool_call_request
             params = (

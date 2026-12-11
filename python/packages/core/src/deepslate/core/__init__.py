@@ -33,6 +33,7 @@ from .options import (
     HostedVoiceCloneConfig,
     VadConfig,
 )
+from .playout import PacedPlayout, PcmFrame, PlaybackDucker
 from ._types import (
     ChatMessageDict,
     ContentBlockDict,
@@ -72,6 +73,9 @@ __all__ = [
     "HostedVoiceCloneConfig",
     "InputAudioContentDict",
     "InstructionsContentDict",
+    "PacedPlayout",
+    "PcmFrame",
+    "PlaybackDucker",
     "TextContentDict",
     "ThoughtsContentDict",
     "ToolCallContentDict",

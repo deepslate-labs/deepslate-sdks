@@ -552,6 +552,9 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
       case "playbackClearBuffer":
         this.fire("playbackBufferClear");
         break;
+      case "playbackDuck":
+        this.fire("playbackDuck", msg.payload.value.ducked);
+        break;
       case "toolCallRequest": {
         const req = msg.payload.value;
         const params = (req.parameters as Record<string, unknown>) ?? {};

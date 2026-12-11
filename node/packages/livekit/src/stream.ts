@@ -16,7 +16,7 @@
 // @livekit/agents realtime API hands generations to the framework as web
 // ReadableStreams; this lets us feed them from the core session's event
 // callbacks.
-import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { ReadableStream } from "node:stream/web";
 
 export interface Pushable<T> {
   readonly stream: ReadableStream<T>;
@@ -25,35 +25,67 @@ export interface Pushable<T> {
   readonly closed: boolean;
 }
 
-export function createPushable<T>(): Pushable<T> {
-  let controller: ReadableStreamDefaultController<T> | undefined;
-  let closed = false;
-  const pending: T[] = [];
+export interface PushableOptions<T> {
+  /** Transforms an item when the consumer reads it. */
+  onRead?: (item: T) => T;
+}
 
-  const stream = new ReadableStream<T>({
-    start(c) {
-      controller = c;
-      for (const item of pending) c.enqueue(item);
-      pending.length = 0;
-      if (closed) c.close();
+/**
+ * Creates a stream fed by `push()`.
+ *
+ * Pushed items wait in a backlog until the consumer reads them, so `onRead`
+ * sees each item at read time. `close()` ends the stream after the backlog is
+ * read. Cancelling the stream drops the backlog and ignores later pushes.
+ */
+export function createPushable<T>(options: PushableOptions<T> = {}): Pushable<T> {
+  const backlog: T[] = [];
+  let closed = false;
+  let cancelled = false;
+  let wake: (() => void) | undefined;
+
+  const notify = () => {
+    wake?.();
+    wake = undefined;
+  };
+
+  const stream = new ReadableStream<T>(
+    {
+      async pull(controller) {
+        while (backlog.length === 0 && !closed) {
+          await new Promise<void>((resolve) => (wake = resolve));
+        }
+        if (cancelled) return;
+
+        if (backlog.length > 0) {
+          const item = backlog.shift() as T;
+          controller.enqueue(options.onRead ? options.onRead(item) : item);
+          return;
+        }
+
+        controller.close();
+      },
+      cancel() {
+        closed = true;
+        cancelled = true;
+        backlog.length = 0;
+        notify();
+      },
     },
-    cancel() {
-      closed = true;
-      controller = undefined;
-    },
-  });
+    // With a high-water mark of 0, the stream pulls an item only when the consumer reads.
+    { highWaterMark: 0 },
+  );
 
   return {
     stream,
     push(item: T): void {
       if (closed) return;
-      if (controller) controller.enqueue(item);
-      else pending.push(item);
+      backlog.push(item);
+      notify();
     },
     close(): void {
       if (closed) return;
       closed = true;
-      if (controller) controller.close();
+      notify();
     },
     get closed(): boolean {
       return closed;

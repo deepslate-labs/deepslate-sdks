@@ -51,6 +51,8 @@ from deepslate.core import (
     HostedTtsConfig,
     HostedVoiceCloneConfig,
     FunctionToolDict,
+    PacedPlayout,
+    PlaybackDucker,
     TriggerMode,
     VadConfig,
     build_user_agent,
@@ -91,8 +93,11 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         self._audio_sent: Dict[int, int] = {}
         self._audio_played: Dict[int, int] = {}
         self._deferred_end: Optional[int] = None
-        self._speaking = False
         self._tool_called = False
+        self._ducker = PlaybackDucker()
+        self._playout: PacedPlayout | None = None
+        self._playout_tasks: list[asyncio.Task[None]] = []
+        self._tts_started = False
 
     async def start(self, frame: StartFrame):
         """Starts the Pipecat service and opens the Deepslate connection."""
@@ -107,13 +112,17 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         self._session.start()
 
     async def stop(self, frame: EndFrame):
-        """Stops the Pipecat service."""
+        """Stops the Pipecat service once the received audio is pushed."""
         await self._disconnect()
+        await self._stop_speaking()
+        if self._playout_tasks:
+            await asyncio.wait(list(self._playout_tasks))
         await super().stop(frame)
 
     async def cancel(self, frame: CancelFrame):
         """Cancels the Pipecat service immediately."""
         await self._disconnect()
+        await self._drop_playout()
         await super().cancel(frame)
 
     async def _disconnect(self):
@@ -188,6 +197,7 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
 
     async def on_connecting(self) -> None:
         self._tool_called = False
+        self._ducker.reset()
         await self._stop_speaking()
         await self._push_deferred_end()
         for _ in self._open_turns:
@@ -229,16 +239,32 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         if turn_id in self._open_turns:
             sent = self._audio_sent.get(turn_id, 0)
             self._audio_sent[turn_id] = sent + len(pcm_bytes)
-        if not self._speaking:
-            self._speaking = True
-            await self.push_frame(TTSStartedFrame(append_to_context=False))
-        await self.push_frame(
-            TTSAudioRawFrame(
-                audio=pcm_bytes,
-                sample_rate=sample_rate,
-                num_channels=channels,
+        if self._playout is None:
+            self._playout = PacedPlayout(self._ducker)
+            previous = self._playout_tasks[-1] if self._playout_tasks else None
+            task = asyncio.create_task(self._play(self._playout, previous))
+            self._playout_tasks.append(task)
+            task.add_done_callback(self._playout_tasks.remove)
+        self._playout.push(pcm_bytes, sample_rate, channels)
+
+    async def on_playback_duck(self, ducked: bool) -> None:
+        self._ducker.set_ducked(ducked)
+
+    async def _play(self, playout: PacedPlayout, previous: asyncio.Task[None] | None) -> None:
+        if previous is not None:
+            await asyncio.wait([previous])
+        async for frame in playout:
+            if not self._tts_started:
+                self._tts_started = True
+                await self.push_frame(TTSStartedFrame(append_to_context=False))
+            await self.push_frame(
+                TTSAudioRawFrame(
+                    audio=frame.data,
+                    sample_rate=frame.sample_rate,
+                    num_channels=frame.channels,
+                )
             )
-        )
+        await self._push_tts_stopped()
 
     async def on_model_speech_progress(
         self,
@@ -283,8 +309,24 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
             await self._push_response_end()
 
     async def _stop_speaking(self) -> None:
-        if self._speaking:
-            self._speaking = False
+        if self._playout is not None:
+            self._playout.end()
+            self._playout = None
+
+    async def _drop_playout(self) -> None:
+        if self._playout is not None:
+            self._playout.clear()
+            self._playout = None
+        tasks = list(self._playout_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+        self._ducker.reset()
+
+    async def _push_tts_stopped(self) -> None:
+        if self._tts_started:
+            self._tts_started = False
             await self.push_frame(TTSStoppedFrame())
 
     async def _push_deferred_end(self) -> None:
@@ -328,8 +370,9 @@ class DeepslateRealtimeLLMService(LLMService, DeepslateSessionListener):
         )
 
     async def on_playback_buffer_clear(self) -> None:
+        await self._drop_playout()
         await self.push_frame(InterruptionFrame())
-        await self._stop_speaking()
+        await self._push_tts_stopped()
         await self._push_deferred_end()
 
     async def on_chat_history(self, messages) -> None:

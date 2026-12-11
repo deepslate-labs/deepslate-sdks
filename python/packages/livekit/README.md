@@ -17,6 +17,7 @@ LiveKit Agents plugin for [Deepslate's](https://deepslate.eu/) realtime voice AI
 - **Function Tools** — Define and invoke tools using LiveKit's `@function_tool()` decorator
 - **Flexible TTS** — Server-side TTS via Deepslate-hosted (cloned) voices or ElevenLabs, with automatic context truncation on interruption
 - **Automatic Interruption Handling** — Truncates the in-flight response when users interrupt
+- **Playback Ducking** — Lowers the bot's voice while the server judges whether the caller is talking over it
 
 ---
 
@@ -318,6 +319,18 @@ def _on_spoken(text: str) -> None:
 > follows playback closely, it can land slightly ahead of or behind what was actually played.
 > Reach for `audio_transcript` when you need what was spoken, and treat
 > `model_text_fragment` as intent.
+
+---
+
+## Interruptions and Playback Ducking
+
+The server decides when the caller interrupts the bot. When it does, it clears the playback buffer, and the session then emits `input_speech_started` and cancels the open replies, unless the reply is uninterruptable direct speech that is still playing. Speech the server's VAD detects does not interrupt the bot by itself.
+
+While the server judges whether the caller is talking over the bot, it ducks playback: the bot's audio is lowered by 15 dB and returns to full volume once the server lifts the duck or clears playback. Some models send ducks, others never do. No configuration is needed.
+
+To make a duck audible right away, the session hands reply audio to LiveKit at the pace it plays, about 100 ms ahead of playback, in frames of 20 ms. Without pacing, LiveKit would buffer seconds of audio before the duck could lower it.
+
+Duck and clear messages are emitted as `deepslate_server_event_received` events with `type` `"playback_duck"` (and `ducked`) or `"playback_clear_buffer"`.
 
 ---
 

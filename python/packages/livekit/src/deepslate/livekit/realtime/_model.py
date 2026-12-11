@@ -22,7 +22,7 @@ import time
 import warnings
 import weakref
 from collections import deque
-from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Literal, TypeVar
@@ -38,6 +38,8 @@ from deepslate.core import (
     FunctionToolDict,
     HostedTtsConfig,
     HostedVoiceCloneConfig,
+    PacedPlayout,
+    PlaybackDucker,
     TriggerMode,
     VadConfig,
     build_user_agent,
@@ -86,7 +88,7 @@ class _ResponseGeneration:
     message_ch: utils.aio.Chan[MessageGeneration]
     function_ch: utils.aio.Chan[FunctionCall]
     text_ch: utils.aio.Chan[str]
-    audio_ch: utils.aio.Chan[rtc.AudioFrame]
+    playout: PacedPlayout
     response_id: str
     created_timestamp: float
     turn_id: int = 0
@@ -102,6 +104,16 @@ class _ResponseGeneration:
     audio_bytes: int = 0
     audio_sample_rate: int | None = None
     audio_channels: int = 1
+
+
+async def _audio_frames(playout: PacedPlayout) -> AsyncIterator[rtc.AudioFrame]:
+    async for frame in playout:
+        yield rtc.AudioFrame(
+            data=frame.data,
+            sample_rate=frame.sample_rate,
+            num_channels=frame.channels,
+            samples_per_channel=len(frame.data) // 2 // frame.channels,
+        )
 
 
 class RealtimeModel(llm.RealtimeModel):
@@ -353,6 +365,7 @@ class DeepslateRealtimeSession(
 
         self._audio_ch = utils.aio.Chan[rtc.AudioFrame]()
         self._audio_task = asyncio.create_task(self._audio_worker())
+        self._ducker = PlaybackDucker()
 
         self._tools = llm.ToolContext.empty()
         self._chat_ctx = llm.ChatContext.empty()
@@ -366,6 +379,7 @@ class DeepslateRealtimeSession(
 
         self._speech_starting_at: float | None = None
         self._user_turn_started_at: float | None = None
+        self._user_speaking = False
 
         self._pending_queries: dict[str, asyncio.Future[str]] = {}
         self._was_ready = False
@@ -715,6 +729,8 @@ class DeepslateRealtimeSession(
         self._last_turn_id = None
         self._speech_starting_at = None
         self._user_turn_started_at = None
+        self._user_speaking = False
+        self._ducker.reset()
         self._connection_attempt_started_at = time.monotonic()
 
     async def on_session_initialized(self) -> None:
@@ -751,13 +767,7 @@ class DeepslateRealtimeSession(
         if gen is None:
             return
 
-        frame = rtc.AudioFrame(
-            data=pcm_bytes,
-            sample_rate=sample_rate,
-            num_channels=channels,
-            samples_per_channel=len(pcm_bytes) // 2 // max(channels, 1),
-        )
-        gen.audio_ch.send_nowait(frame)
+        gen.playout.push(pcm_bytes, sample_rate, channels)
         gen.audio_bytes += len(pcm_bytes)
         gen.audio_sample_rate = sample_rate
         gen.audio_channels = channels
@@ -888,6 +898,29 @@ class DeepslateRealtimeSession(
         )
         self._user_turn_started_at = None
 
+    async def on_playback_buffer_clear(self) -> None:
+        # The server also clears at the start of a turn, for example after a typed message
+        barge_in = self._user_speaking or self._ducker.ducked
+        self._ducker.reset()
+        open_gens = list(self._generations.values())
+        protected = any(gen.uninterruptable and not self._audio_drained(gen) for gen in open_gens)
+        if barge_in and not protected:
+            self.emit("input_speech_started", InputSpeechStartedEvent())
+            for gen in open_gens:
+                self._settle_generation(gen, cancelled=True)
+
+        self.emit(
+            "deepslate_server_event_received",
+            SimpleNamespace(type="playback_clear_buffer"),
+        )
+
+    async def on_playback_duck(self, ducked: bool) -> None:
+        self._ducker.set_ducked(ducked)
+        self.emit(
+            "deepslate_server_event_received",
+            SimpleNamespace(type="playback_duck", ducked=ducked),
+        )
+
     async def on_chat_history(self, messages: list[ChatMessageDict]) -> None:
         self.emit("chat_history_exported", messages)
 
@@ -936,18 +969,11 @@ class DeepslateRealtimeSession(
         session_time_ms: int,
         packet_id: int,
     ) -> None:
-        open_gens = list(self._generations.values())
+        self._user_speaking = to_state != "SILENCE"
         if to_state == "SPEECH_STARTING":
             self._speech_starting_at = time.time()
         elif from_state == "SPEECH_STARTING" and to_state == "SPEECH":
             self._user_turn_started_at = self._speech_starting_at
-            protected = any(
-                gen.uninterruptable and not self._audio_drained(gen) for gen in open_gens
-            )
-            if not protected:
-                self.emit("input_speech_started", InputSpeechStartedEvent())
-                for gen in open_gens:
-                    self._settle_generation(gen, cancelled=True)
         elif from_state == "SPEECH_ENDING" and to_state == "SILENCE":
             self.emit(
                 "input_speech_stopped",
@@ -996,7 +1022,7 @@ class DeepslateRealtimeSession(
             message_ch=utils.aio.Chan(),
             function_ch=utils.aio.Chan(),
             text_ch=utils.aio.Chan(),
-            audio_ch=utils.aio.Chan(),
+            playout=PacedPlayout(self._ducker),
             response_id=response_id,
             created_timestamp=time.time(),
             turn_id=turn_id,
@@ -1011,13 +1037,13 @@ class DeepslateRealtimeSession(
             msg_modalities.set_result(["audio"])
         else:
             msg_modalities.set_result(["text"])
-            gen.audio_ch.close()
+            gen.playout.end()
 
         gen.message_ch.send_nowait(
             MessageGeneration(
                 message_id=response_id,
                 text_stream=gen.text_ch,
-                audio_stream=gen.audio_ch,
+                audio_stream=_audio_frames(gen.playout),
                 modalities=msg_modalities,
             )
         )
@@ -1128,7 +1154,10 @@ class DeepslateRealtimeSession(
             if gen.audio_transcript == "":
                 gen.text_ch.send_nowait("")
             gen.text_ch.close()
-        gen.audio_ch.close()
+        if cancelled:
+            gen.playout.clear()
+        else:
+            gen.playout.end()
         gen.function_ch.close()
         gen.message_ch.close()
         del self._generations[gen.turn_id]
