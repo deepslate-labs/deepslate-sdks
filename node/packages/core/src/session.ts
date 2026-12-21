@@ -140,6 +140,10 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     this.closing = false;
     this.mainPromise = this.client.runWithRetry((ws) => this.runWs(ws), {
       shouldContinue: () => !this.shouldStop,
+      onConnecting: () => {
+        this.resetState();
+        this.fire("connecting");
+      },
       onFatalError: (err) => this.fire("fatalError", err),
     });
   }
@@ -238,6 +242,8 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   }
 
   async sendToolResponse(callId: string, result: unknown): Promise<void> {
+    // The server rejects a response to a call from a previous connection
+    if (!this.sessionInitializedFlag) return;
     const resultStr =
       typeof result === "string" ? result : JSON.stringify(result);
     this.enqueueOrBuffer({
@@ -323,6 +329,8 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   }
 
   async reportPlaybackPosition(bytesPlayed: number): Promise<void> {
+    // Positions restart on a new connection, so an old report could cut a new turn
+    if (!this.sessionInitializedFlag) return;
     this.enqueueOrBuffer({
       payload: {
         case: "playbackPositionReport",
@@ -346,9 +354,17 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     if (this.everInitialized) {
       this.sampleRateValue = null;
       this.channelsValue = null;
-      this.pendingBeforeInit = this.pendingBeforeInit.filter(
-        (m) => m.payload.case !== "userInput",
-      );
+      this.pendingBeforeInit = [];
+      this.pendingQueryIds = [];
+    } else {
+      // Buffered audio would collide with post-connect packet ids. Text keeps its ids.
+      this.pendingBeforeInit = this.pendingBeforeInit.filter((m) => {
+        if (m.payload.case !== "userInput") return true;
+        const input = m.payload.value;
+        if (input.input.case !== "textData") return false;
+        this.packetIdCounter = Math.max(this.packetIdCounter, Number(input.packetId));
+        return true;
+      });
     }
     this.closing = false;
   }
@@ -444,7 +460,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
 
   private runWs(ws: WebSocket): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.resetState();
       this.ws = ws;
       let settled = false;
       logger.info(

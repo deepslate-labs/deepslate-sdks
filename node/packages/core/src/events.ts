@@ -50,6 +50,8 @@ export type DeepslateSessionEvents = {
   chatHistory: (messages: ChatMessage[]) => void;
   /** A side-channel conversation query completed. */
   conversationQueryResult: (queryId: string, text: string) => void;
+  /** A connection attempt starts. Pending queries of an earlier connection are dropped. */
+  connecting: () => void;
   /** The session is initialized and ready (server sent SessionReady). */
   sessionInitialized: () => void;
   /** Reconnection exhausted or an unexpected error ended the session. */

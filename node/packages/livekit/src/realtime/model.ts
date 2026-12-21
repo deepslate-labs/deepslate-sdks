@@ -23,7 +23,7 @@ import { AudioFrame } from "@livekit/rtc-node";
 // type-only members are aliased.)
 import { llm, version as livekitAgentsVersion } from "@livekit/agents";
 
-const { ChatContext, FunctionCall, ToolContext, isFunctionTool, toJsonSchema } = llm;
+const { ChatContext, FunctionCall, RealtimeError, ToolContext, isFunctionTool, toJsonSchema } = llm;
 type ChatContext = llm.ChatContext;
 type FunctionCall = llm.FunctionCall;
 type GenerationCreatedEvent = llm.GenerationCreatedEvent;
@@ -76,7 +76,6 @@ interface ResponseGeneration {
   textStream: Pushable<string>;
   audioStream: Pushable<AudioFrame>;
   responseId: string;
-  firstTokenAt?: number;
   // Accumulated text fragments + audio transcripts. Used to detect audio-only
   // turns so the text segment can be closed in step with the audio.
   audioTranscript: string;
@@ -105,6 +104,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       autoToolReplyGeneration: true,
       audioOutput,
       manualFunctionCalls: false,
+      midSessionInstructionsUpdate: true,
+      midSessionToolsUpdate: true,
       perResponseToolChoice: false,
     };
     super(capabilities);
@@ -151,6 +152,9 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   private _tools: ToolContext = ToolContext.empty();
   private toolsDicts: DeepslateFunctionTool[] = [];
   private toolChoice: ToolChoice | null = null;
+  private historySynced = false;
+  private wasReady = false;
+  private readonly outstandingToolCalls = new Set<string>();
 
   private currentGeneration: ResponseGeneration | null = null;
   private pendingUserText: string | null = null;
@@ -214,18 +218,27 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }
 
   async updateInstructions(instructions: string): Promise<void> {
-    this.model.opts.systemPrompt = instructions;
     await this.session.reconfigure(instructions);
   }
 
+  /**
+   * Captures new user messages and sends the outputs of tool calls the server made.
+   *
+   * The first context a session receives is the history it starts with. Its user
+   * messages are not sent to the server as new input.
+   */
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
     const existing = new Set(this._chatCtx.items.map((i) => i.id));
+    const startingHistory = !this.historySynced;
+    this.historySynced = true;
+
     for (const item of chatCtx.items) {
       if (existing.has(item.id)) continue;
-      if (item.type === "message" && item.role === "user") {
+      if (item.type === "message" && item.role === "user" && !startingHistory) {
         const text = item.textContent;
         if (text) this.pendingUserText = text;
       } else if (item.type === "function_call_output") {
+        if (!this.outstandingToolCalls.delete(item.callId)) continue;
         await this.session.sendToolResponse(item.callId, item.output);
       }
     }
@@ -292,6 +305,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       });
     });
 
+    await this.session.initialize();
     if (this.pendingUserText) {
       const text = this.pendingUserText;
       this.pendingUserText = null;
@@ -299,11 +313,9 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
         await this.session.sendText(text, TriggerMode.NO_TRIGGER);
         await this.session.triggerInference(instructions);
       } else {
-        await this.session.initialize();
         await this.session.sendText(text, TriggerMode.IMMEDIATE);
       }
     } else {
-      await this.session.initialize();
       await this.session.triggerInference(instructions);
     }
 
@@ -336,10 +348,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     // Drain any in-flight tool-choice sync before tearing down the transport
     // (the chain never rejects, so no need to guard).
     await this.toolSyncChain;
-    for (const waiter of this.pendingQueries.values()) {
-      waiter.reject(new Error("session closed"));
-    }
-    this.pendingQueries.clear();
+    this.failPendingQueries("the session was closed");
     await this.session.close();
     await super.close();
   }
@@ -376,8 +385,13 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     const result = new Promise<string>((resolve, reject) => {
       this.pendingQueries.set(queryId, { resolve, reject });
     });
-    await this.session.initialize();
-    await this.session.sendConversationQuery(queryId, prompt, instructions);
+    try {
+      await this.session.initialize();
+      await this.session.sendConversationQuery(queryId, prompt, instructions);
+    } catch (err) {
+      this.pendingQueries.delete(queryId);
+      throw err;
+    }
     return result;
   }
 
@@ -392,7 +406,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       const gen = this.ensureGeneration();
       gen.textStream.push(text);
       gen.audioTranscript += text;
-      gen.firstTokenAt ??= Date.now();
     });
 
     this.session.on("audioChunk", (pcm, sampleRate, channels, transcript) => {
@@ -404,7 +417,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       gen.audioStream.push(
         new AudioFrame(int16, sampleRate, channels, samplesPerChannel),
       );
-      gen.firstTokenAt ??= Date.now();
       if (transcript) {
         gen.audioTranscript += transcript;
         this.emit("audio_transcript", transcript);
@@ -413,6 +425,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
 
     this.session.on("toolCall", (callId, name, params) => {
       const gen = this.ensureGeneration();
+      this.outstandingToolCalls.add(callId);
       gen.functionStream.push(
         FunctionCall.create({ callId, name, args: JSON.stringify(params) }),
       );
@@ -463,7 +476,14 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
 
     // ---- Deepslate-specific extras (not consumed by the agent loop) ----
 
+    this.session.on("connecting", () => {
+      // The server drops queries of the previous connection
+      if (this.wasReady) this.failPendingQueries("the session reconnected");
+      this.outstandingToolCalls.clear();
+    });
+
     this.session.on("sessionInitialized", () => {
+      this.wasReady = true;
       this.emit("session_initialized", undefined);
     });
 
@@ -482,6 +502,13 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
         );
       }
     });
+  }
+
+  private failPendingQueries(reason: string): void {
+    for (const waiter of this.pendingQueries.values()) {
+      waiter.reject(new RealtimeError(`conversation query failed: ${reason}`));
+    }
+    this.pendingQueries.clear();
   }
 
   private emitError(error: Error, recoverable: boolean): void {

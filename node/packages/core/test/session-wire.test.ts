@@ -1,0 +1,144 @@
+// Runs the real session against a local fake server.
+//
+// Run: node --import tsx --test packages/core/test/session-wire.test.ts
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { DeepslateSession } from "../src/index.js";
+import { FakeServer, until, type Connection } from "./fake-server.js";
+
+let server: FakeServer;
+
+before(async () => {
+  server = await FakeServer.start();
+});
+
+after(async () => {
+  await server.stop();
+});
+
+function newSession(): DeepslateSession {
+  return DeepslateSession.create({
+    vendorId: "v",
+    organizationId: "o",
+    apiKey: "k",
+    wsUrl: server.url,
+  });
+}
+
+async function connect(session: DeepslateSession): Promise<Connection> {
+  const count = server.connections.length;
+  const ready = new Promise<void>((resolve) => session.once("sessionInitialized", resolve));
+  session.start();
+  await ready;
+  return server.connections[count];
+}
+
+async function reconnect(session: DeepslateSession, previous: Connection): Promise<void> {
+  server.holdNextHandshake();
+  previous.close();
+  await until(() => server.handshakeHeld);
+}
+
+async function finishReconnect(session: DeepslateSession): Promise<Connection> {
+  const count = server.connections.length;
+  const ready = new Promise<void>((resolve) => session.once("sessionInitialized", resolve));
+  server.release();
+  await ready;
+  return server.connections[count];
+}
+
+test("text sent before the first connect reaches the server with its packet id", async () => {
+  const session = newSession();
+  await session.sendAudio(new Uint8Array(320), 16000, 1);
+  const textId = await session.sendText("Where is my order?");
+
+  const conn = await connect(session);
+  await session.sendAudio(new Uint8Array(480), 24000, 1);
+  await until(() => conn.payloads("userInput").length >= 2);
+  await session.close();
+
+  assert.equal(conn.received[0].payload.case, "initializeSessionRequest");
+  const inputs = conn.payloads("userInput");
+  assert.deepEqual(
+    inputs.map((i) => i.input.case),
+    ["textData", "audioData"],
+  );
+  assert.equal(inputs[0].input.value?.data, "Where is my order?");
+  assert.equal(inputs[0].packetId, BigInt(textId));
+  assert.ok(inputs[1].packetId > BigInt(textId));
+});
+
+test("a query sent before the first connect resolves with its id", async () => {
+  const session = newSession();
+  const results: [string, string][] = [];
+  session.on("conversationQueryResult", (id, text) => results.push([id, text]));
+  await session.sendConversationQuery("q1", "Summarize");
+
+  const conn = await connect(session);
+  await until(() => conn.payloads("conversationQuery").length === 1);
+  conn.push({ payload: { case: "conversationQueryResult", value: { text: "summary" } } });
+  await until(() => results.length === 1);
+  await session.close();
+
+  assert.deepEqual(results, [["q1", "summary"]]);
+});
+
+test("clearing the tools of an initialized session sends an empty update", async () => {
+  const tool = {
+    type: "function" as const,
+    function: { name: "lookup_order", description: "", parameters: {} },
+  };
+  const session = newSession();
+  await session.updateTools([tool]);
+  await session.triggerInference();
+
+  const conn = await connect(session);
+  await session.updateTools([]);
+  await until(() => conn.payloads("updateToolDefinitionsRequest").length === 2);
+  await session.close();
+
+  assert.deepEqual(
+    conn.payloads("updateToolDefinitionsRequest").map((u) => u.toolDefinitions.length),
+    [1, 0],
+  );
+});
+
+test("a query sent during a reconnect handshake resolves", async () => {
+  const session = newSession();
+  const results: [string, string][] = [];
+  session.on("conversationQueryResult", (id, text) => results.push([id, text]));
+  await session.sendText("Hi");
+  const first = await connect(session);
+
+  await reconnect(session, first);
+  await session.sendConversationQuery("q1", "Summarize");
+  const conn = await finishReconnect(session);
+  await until(() => conn.payloads("conversationQuery").length === 1);
+  conn.push({ payload: { case: "conversationQueryResult", value: { text: "summary" } } });
+  await until(() => results.length === 1);
+  await session.close();
+
+  assert.deepEqual(results, [["q1", "summary"]]);
+});
+
+test("tool responses and playback reports are dropped during a reconnect", async () => {
+  const session = newSession();
+  await session.sendText("Hi");
+  const first = await connect(session);
+
+  await reconnect(session, first);
+  await session.sendToolResponse("call_1", "done");
+  await session.reportPlaybackPosition(480);
+  await session.sendText("Hello");
+  const conn = await finishReconnect(session);
+  await until(() => conn.payloads("userInput").length === 1);
+  await session.close();
+
+  assert.deepEqual(conn.payloads("toolCallResponse"), []);
+  assert.deepEqual(conn.payloads("playbackPositionReport"), []);
+  assert.deepEqual(
+    conn.payloads("userInput").map((i) => i.input.value?.data),
+    ["Hello"],
+  );
+});

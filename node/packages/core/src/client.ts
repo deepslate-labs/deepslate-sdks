@@ -89,6 +89,8 @@ const RETRIABLE_4XX = new Set([408, 429]);
 export interface RunWithRetryHandlers {
   /** Checked before every attempt; return false to stop the loop. */
   shouldContinue: () => boolean;
+  /** Called before every connection attempt. */
+  onConnecting: () => void;
   /**
    * Called once when retries are exhausted, the handshake is rejected
    * (HandshakeRejectedError), or an unexpected error occurs.
@@ -260,12 +262,13 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
     runSession: (ws: WebSocket) => Promise<void>,
     handlers: RunWithRetryHandlers,
   ): Promise<void> {
-    const { shouldContinue, onFatalError } = handlers;
+    const { shouldContinue, onConnecting, onFatalError } = handlers;
     let numRetries = 0;
     const maxRetries = this.opts.maxRetries;
 
     while (shouldContinue() && !this.aborted) {
       try {
+        onConnecting();
         const ws = await this.connect();
         await runSession(ws);
         numRetries = 0; // reset on clean exit
