@@ -26,6 +26,7 @@ import {
   ServiceBoundMessageSchema,
   SampleFormat,
   SessionErrorCategory,
+  VadState,
 } from "@deepslate-labs/proto";
 import WebSocket from "ws";
 
@@ -45,6 +46,7 @@ import {
   TRIGGER_MODE_MAP,
   buildInitializeRequestFromOptions,
   parseChatHistory,
+  parseChatMessage,
 } from "./utils.js";
 import { buildUserAgent } from "./userAgent.js";
 
@@ -523,11 +525,37 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
         break;
       }
       case "responseBegin":
-        this.fire("responseBegin");
+        this.fire("responseBegin", msg.payload.value.turnId);
         break;
       case "responseEnd":
-        this.fire("responseEnd");
+        this.fire("responseEnd", msg.payload.value.turnId);
         break;
+      case "modelSpeechProgress": {
+        const progress = msg.payload.value;
+        this.fire(
+          "modelSpeechProgress",
+          progress.turnId,
+          progress.text,
+          Number(progress.audioBytesPlayed),
+          progress.exact,
+        );
+        break;
+      }
+      case "inferenceComplete":
+        this.fire("inferenceComplete", msg.payload.value.turnId);
+        break;
+      case "turnSnapshot": {
+        const snapshot = msg.payload.value;
+        if (snapshot.message) {
+          this.fire("turnSnapshot", parseChatMessage(snapshot.message), snapshot.isFinal);
+        }
+        break;
+      }
+      case "vadStateEvent": {
+        const event = msg.payload.value;
+        this.fire("vadStateEvent", VadState[event.fromState], VadState[event.toState]);
+        break;
+      }
       case "modelTextFragment": {
         const fragment = msg.payload.value;
         this.fire("textFragment", fragment.text, fragment.turnId ?? null);
@@ -541,7 +569,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
             chunk.audio.data,
             this.sampleRateValue ?? 24000,
             this.channelsValue ?? 1,
-            null,
+            chunk.turnId ?? null,
           );
         }
         break;
@@ -562,7 +590,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
       case "toolCallRequest": {
         const req = msg.payload.value;
         const params = (req.parameters as Record<string, unknown>) ?? {};
-        this.fire("toolCall", req.id, req.name, params);
+        this.fire("toolCall", req.id, req.name, params, req.turnId ?? null);
         break;
       }
       case "conversationQueryResult": {

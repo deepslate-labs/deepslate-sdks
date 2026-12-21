@@ -16,6 +16,7 @@ import { create, fromJson } from "@bufbuild/protobuf";
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
 import {
   type ChatHistory,
+  type ChatMessage as ProtoChatMessage,
   type InitializeSessionRequest,
   InitializeSessionRequestSchema,
   ChatMessageRole,
@@ -201,71 +202,71 @@ function buildTtsConfiguration(ttsConfig?: TtsConfig): TtsConfigurationInit {
 
 /** Converts a protobuf chat history into plain messages, dropping content blocks of unknown types. */
 export function parseChatHistory(chatHistory: ChatHistory): ChatMessage[] {
-  const messages: ChatMessage[] = [];
+  return chatHistory.messages.map(parseChatMessage);
+}
 
-  for (const msg of chatHistory.messages) {
-    const content: ContentBlock[] = [];
+/** Converts a protobuf chat message into a plain message, dropping content blocks of unknown types. */
+export function parseChatMessage(msg: ProtoChatMessage): ChatMessage {
+  const content: ContentBlock[] = [];
 
-    for (const block of msg.content) {
-      switch (block.content.case) {
-        case "textContent": {
-          const tc = block.content.value;
-          content.push({
-            type: "text",
-            text: tc.text,
-            ttsAudio: tc.ttsAudio
-              ? {
-                  audio: tc.ttsAudio.audio?.data ?? new Uint8Array(),
-                  transcription: tc.ttsAudio.transcription,
-                }
-              : null,
-          });
-          break;
-        }
-        case "inputAudio": {
-          const ia = block.content.value;
-          content.push({
-            type: "input_audio",
-            audio: ia.audio?.data ?? new Uint8Array(),
-            transcription: ia.transcription,
-          });
-          break;
-        }
-        case "toolCall": {
-          const tc = block.content.value;
-          content.push({
-            type: "tool_call",
-            id: tc.id,
-            name: tc.name,
-            parameters: (tc.parameters as Record<string, unknown>) ?? {},
-          });
-          break;
-        }
-        case "toolResult": {
-          const tr = block.content.value;
-          content.push({ type: "tool_result", id: tr.id, result: tr.result });
-          break;
-        }
-        case "thoughts":
-          content.push({ type: "thoughts", text: block.content.value });
-          break;
-        case "instructions":
-          content.push({ type: "instructions", text: block.content.value });
-          break;
-        default:
-          break;
+  for (const block of msg.content) {
+    switch (block.content.case) {
+      case "textContent": {
+        const tc = block.content.value;
+        content.push({
+          type: "text",
+          text: tc.text,
+          ttsAudio: tc.ttsAudio
+            ? {
+                audio: tc.ttsAudio.audio?.data ?? new Uint8Array(),
+                transcription: tc.ttsAudio.transcription,
+              }
+            : null,
+        });
+        break;
       }
+      case "inputAudio": {
+        const ia = block.content.value;
+        content.push({
+          type: "input_audio",
+          audio: ia.audio?.data ?? new Uint8Array(),
+          transcription: ia.transcription,
+        });
+        break;
+      }
+      case "toolCall": {
+        const tc = block.content.value;
+        content.push({
+          type: "tool_call",
+          id: tc.id,
+          name: tc.name,
+          parameters: (tc.parameters as Record<string, unknown>) ?? {},
+        });
+        break;
+      }
+      case "toolResult": {
+        const tr = block.content.value;
+        content.push({ type: "tool_result", id: tr.id, result: tr.result });
+        break;
+      }
+      case "thoughts":
+        content.push({ type: "thoughts", text: block.content.value });
+        break;
+      case "instructions":
+        content.push({ type: "instructions", text: block.content.value });
+        break;
+      default:
+        break;
     }
-
-    const roleName = ChatMessageRole[msg.role] ?? "UNKNOWN";
-    const deliveryName = ChatDeliveryStatus[msg.deliveryStatus] ?? "UNKNOWN";
-    messages.push({
-      role: roleName.toLowerCase(),
-      deliveryStatus: deliveryName,
-      ephemeral: msg.ephemeral,
-      content,
-    });
   }
 
-  return messages;
+  const roleName = ChatMessageRole[msg.role] ?? "UNKNOWN";
+  const deliveryName = ChatDeliveryStatus[msg.deliveryStatus] ?? "UNKNOWN";
+  return {
+    role: roleName.toLowerCase(),
+    deliveryStatus: deliveryName,
+    ephemeral: msg.ephemeral,
+    content,
+    turnId: msg.turnId ?? null,
+  };
 }

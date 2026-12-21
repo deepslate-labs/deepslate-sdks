@@ -375,7 +375,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       gen.audioTranscript += text;
     });
 
-    this.session.on("audioChunk", (pcm, sampleRate, channels, transcript) => {
+    this.session.on("audioChunk", (pcm, sampleRate, channels) => {
       const gen = this.ensureGeneration();
       const int16 = new Int16Array(
         pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength),
@@ -384,10 +384,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       gen.audioStream.push(
         new AudioFrame(int16, sampleRate, channels, samplesPerChannel),
       );
-      if (transcript) {
-        gen.audioTranscript += transcript;
-        this.emit("audio_transcript", transcript);
-      }
     });
 
     this.session.on("toolCall", (callId, name, params) => {
