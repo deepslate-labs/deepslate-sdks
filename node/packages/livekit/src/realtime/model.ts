@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { AudioFrame } from "@livekit/rtc-node";
-import { llm, version as livekitAgentsVersion } from "@livekit/agents";
+import { llm, version as livekitAgentsVersion, voice } from "@livekit/agents";
 
 const { ChatContext, FunctionCall, RealtimeError, ToolContext, isFunctionTool, toJsonSchema } = llm;
 type ChatContext = llm.ChatContext;
@@ -43,6 +43,8 @@ import { createPushable, type Pushable } from "../stream.js";
 
 const DEEPSLATE_BASE_URL = "https://app.deepslate.eu";
 
+const SETTLE_GRACE_MS = 500;
+
 export interface RealtimeModelOptions {
   vendorId?: string;
   organizationId?: string;
@@ -60,13 +62,25 @@ export interface RealtimeModelOptions {
 }
 
 interface ResponseGeneration {
+  turnId: number;
   messageStream: Pushable<MessageGeneration>;
   functionStream: Pushable<FunctionCall>;
-  textStream: Pushable<string>;
+  textStream: Pushable<string | voice.TimedString>;
   audioStream: Pushable<AudioFrame>;
   responseId: string;
-  audioTranscript: string;
   uninterruptable: boolean;
+  rawText: string;
+  spokenText: string;
+  sentText: boolean;
+  audioBytes: number;
+  bytesPlayed: number;
+  textComplete: boolean;
+  responseEnded: boolean;
+  watchdog?: NodeJS.Timeout;
+}
+
+interface ReplyRequest {
+  resolve: (ev: GenerationCreatedEvent) => void;
 }
 
 let responseCounter = 0;
@@ -138,11 +152,11 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   private wasReady = false;
   private readonly outstandingToolCalls = new Set<string>();
 
-  private currentGeneration: ResponseGeneration | null = null;
+  private readonly generations = new Map<number, ResponseGeneration>();
+  private lastTurnId: number | null = null;
   private pendingUserText: string | null = null;
-  private pendingUserGeneration = false;
   private pendingUninterruptable = false;
-  private replyWaiters: Array<(ev: GenerationCreatedEvent) => void> = [];
+  private openRequests: ReplyRequest[] = [];
 
   private audioChain: Promise<unknown> = Promise.resolve();
 
@@ -266,19 +280,19 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     instructions?: string,
     options?: { signal?: AbortSignal },
   ): Promise<GenerationCreatedEvent> {
-    this.pendingUserGeneration = true;
     const promise = new Promise<GenerationCreatedEvent>((resolve, reject) => {
-      this.replyWaiters.push(resolve);
+      const request: ReplyRequest = { resolve };
+      this.openRequests.push(request);
       const timeout = this.model.opts.generateReplyTimeout;
       if (timeout > 0) {
         const t = setTimeout(() => {
-          this.removeWaiter(resolve);
+          this.removeRequest(request);
           reject(new Error(`generateReply timed out after ${timeout}s`));
         }, timeout * 1000);
         if (typeof t === "object" && "unref" in t) t.unref();
       }
       options?.signal?.addEventListener("abort", () => {
-        this.removeWaiter(resolve);
+        this.removeRequest(request);
         reject(new Error("generateReply aborted"));
       });
     });
@@ -307,7 +321,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }
 
   async interrupt(): Promise<void> {
-    this.closeCurrentGeneration();
+    this.settleAll();
   }
 
   async truncate(_options: {
@@ -318,7 +332,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }): Promise<void> {}
 
   override async close(): Promise<void> {
-    this.closeCurrentGeneration();
+    this.settleAll();
     await this.toolSyncChain;
     this.failPendingQueries("the session was closed");
     await this.session.close();
@@ -369,14 +383,20 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }
 
   private wireCoreEvents(): void {
-    this.session.on("textFragment", (text) => {
-      const gen = this.ensureGeneration();
-      gen.textStream.push(text);
-      gen.audioTranscript += text;
+    this.session.on("textFragment", (text, turnId) => {
+      this.emit("model_text_fragment", { text, turnId });
+      const gen = this.openGeneration(turnId);
+      if (!gen) return;
+      gen.rawText += text;
+      if (!this.hasAudio) {
+        gen.textStream.push(text);
+        gen.sentText = true;
+      }
     });
 
-    this.session.on("audioChunk", (pcm, sampleRate, channels) => {
-      const gen = this.ensureGeneration();
+    this.session.on("audioChunk", (pcm, sampleRate, channels, turnId) => {
+      const gen = this.openGeneration(turnId);
+      if (!gen) return;
       const int16 = new Int16Array(
         pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength),
       );
@@ -384,31 +404,97 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       gen.audioStream.push(
         new AudioFrame(int16, sampleRate, channels, samplesPerChannel),
       );
+      gen.audioBytes += pcm.byteLength;
     });
 
-    this.session.on("toolCall", (callId, name, params) => {
-      const gen = this.ensureGeneration();
+    this.session.on("modelSpeechProgress", (turnId, text, bytesPlayed) => {
+      const gen = this.generations.get(turnId);
+      if (!gen) return;
+
+      const previous = gen.bytesPlayed;
+      if (bytesPlayed < previous) {
+        logger.warn(
+          `speech progress went backward for turn ${turnId} (${bytesPlayed} < ${previous} bytes)`,
+        );
+      }
+      const bytesPerSecond = this.bytesPerSecond();
+      gen.bytesPlayed = bytesPlayed;
+
+      if (text) {
+        gen.textStream.push(
+          voice.createTimedString({
+            text,
+            startTime: Math.min(previous, bytesPlayed) / bytesPerSecond,
+            endTime: bytesPlayed / bytesPerSecond,
+          }),
+        );
+        gen.spokenText += text;
+        gen.sentText = true;
+        this.emit("audio_transcript", text);
+      }
+      this.maybeSettle(gen);
+    });
+
+    this.session.on("inferenceComplete", (turnId) => {
+      const gen = this.generations.get(turnId);
+      if (!gen) return;
+      gen.textComplete = true;
+      this.maybeSettle(gen);
+    });
+
+    this.session.on("turnSnapshot", (message, isFinal) => {
+      this.emit("turn_snapshot", { message, isFinal });
+      if (!isFinal || message.turnId === null) return;
+      const gen = this.generations.get(message.turnId);
+      if (!gen) return;
+
+      gen.textComplete = true;
+      gen.responseEnded = true;
+      if (message.deliveryStatus === "DELIVERY_INTERRUPTED") this.settle(gen);
+      else this.maybeSettle(gen);
+    });
+
+    this.session.on("toolCall", (callId, name, params, turnId) => {
+      const id = turnId ?? this.lastTurnId ?? 0;
+      let gen = this.generations.get(id);
+      const reopened = !gen;
+      if (!gen) {
+        logger.warn(`tool call ${name}(${callId}) arrived after turn ${id} settled`);
+        gen = this.createGeneration(id);
+      }
+
       this.outstandingToolCalls.add(callId);
       gen.functionStream.push(
         FunctionCall.create({ callId, name, args: JSON.stringify(params) }),
       );
       logger.debug(`tool call request: ${name}(${callId})`);
-      this.closeCurrentGeneration();
+
+      if (reopened) {
+        gen.responseEnded = true;
+        this.settle(gen);
+      }
     });
 
-    this.session.on("responseBegin", () => {
-      this.ensureGeneration();
+    this.session.on("responseBegin", (turnId) => {
+      this.createGeneration(turnId);
     });
 
-    this.session.on("responseEnd", () => {
-      this.closeCurrentGeneration();
+    this.session.on("responseEnd", (turnId) => {
+      const gen = this.generations.get(turnId);
+      if (!gen) return;
+      gen.responseEnded = true;
+      if (this.hasAudio) this.maybeSettle(gen);
+      else this.settle(gen);
     });
 
-    this.session.on("playbackBufferClear", () => {
-      // Closing an uninterruptable generation would restart its playout mid-utterance
-      if (this.currentGeneration && !this.currentGeneration.uninterruptable) {
+    this.session.on("vadStateEvent", (fromState, toState) => {
+      if (fromState === "SPEECH_STARTING" && toState === "SPEECH") {
+        const open = [...this.generations.values()];
+        if (open.some((gen) => gen.uninterruptable && !this.audioDrained(gen))) return;
         this.emit("input_speech_started", {});
-        this.closeCurrentGeneration();
+        for (const gen of open) this.settle(gen);
+      } else if (fromState === "SPEECH_ENDING" && toState === "SILENCE") {
+        this.emit("input_speech_stopped", { userTranscriptionEnabled: true });
       }
     });
 
@@ -436,6 +522,9 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       // The server drops queries of the previous connection
       if (this.wasReady) this.failPendingQueries("the session reconnected");
       this.outstandingToolCalls.clear();
+      // Turn ids restart on a new connection
+      this.settleAll();
+      this.lastTurnId = null;
     });
 
     this.session.on("sessionInitialized", () => {
@@ -499,35 +588,43 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     return next;
   }
 
-  private ensureGeneration(): ResponseGeneration {
-    if (this.currentGeneration) return this.currentGeneration;
-    return this.createGeneration();
+  private get hasAudio(): boolean {
+    return this.model.ttsConfig != null;
   }
 
-  private createGeneration(): ResponseGeneration {
-    const userInitiated = this.pendingUserGeneration;
-    this.pendingUserGeneration = false;
+  private openGeneration(turnId: number | null): ResponseGeneration | undefined {
+    return this.generations.get(turnId ?? this.lastTurnId ?? 0);
+  }
+
+  private createGeneration(turnId: number): ResponseGeneration {
+    const request = this.openRequests.shift();
     const uninterruptable = this.pendingUninterruptable;
     this.pendingUninterruptable = false;
 
     const responseId = shortId("resp_");
-    const hasAudio = this.model.ttsConfig != null;
-
     const gen: ResponseGeneration = {
+      turnId,
       messageStream: createPushable<MessageGeneration>(),
       functionStream: createPushable<FunctionCall>(),
-      textStream: createPushable<string>(),
+      textStream: createPushable<string | voice.TimedString>(),
       audioStream: createPushable<AudioFrame>(),
       responseId,
-      audioTranscript: "",
       uninterruptable,
+      rawText: "",
+      spokenText: "",
+      sentText: false,
+      audioBytes: 0,
+      bytesPlayed: 0,
+      textComplete: false,
+      responseEnded: false,
     };
-    this.currentGeneration = gen;
+    this.generations.set(turnId, gen);
+    this.lastTurnId = turnId;
 
-    const modalities: ("text" | "audio")[] = hasAudio
+    const modalities: ("text" | "audio")[] = this.hasAudio
       ? ["audio", "text"]
       : ["text"];
-    if (!hasAudio) gen.audioStream.close();
+    if (!this.hasAudio) gen.audioStream.close();
 
     gen.messageStream.push({
       messageId: responseId,
@@ -539,32 +636,85 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     const ev: GenerationCreatedEvent = {
       messageStream: gen.messageStream.stream,
       functionStream: gen.functionStream.stream,
-      userInitiated,
+      userInitiated: request !== undefined,
       responseId,
     };
-
     this.emit("generation_created", ev);
-
-    const waiters = this.replyWaiters;
-    this.replyWaiters = [];
-    for (const resolve of waiters) resolve(ev);
+    request?.resolve(ev);
 
     return gen;
   }
 
-  private closeCurrentGeneration(): void {
-    const gen = this.currentGeneration;
-    if (!gen) return;
-    this.currentGeneration = null;
+  private bytesPerSecond(): number {
+    return (this.session.sampleRate ?? 24000) * (this.session.channels ?? 1) * 2;
+  }
+
+  private audioDrained(gen: ResponseGeneration): boolean {
+    return gen.responseEnded && gen.bytesPlayed >= gen.audioBytes;
+  }
+
+  private textFullySpoken(gen: ResponseGeneration): boolean {
+    return gen.textComplete && gen.rawText.slice(gen.spokenText.length).trim() === "";
+  }
+
+  private deliveryComplete(gen: ResponseGeneration): boolean {
+    if (!gen.responseEnded) return false;
+    if (this.audioDrained(gen)) return true;
+    return gen.rawText !== "" && this.textFullySpoken(gen);
+  }
+
+  private maybeSettle(gen: ResponseGeneration): void {
+    if (!gen.responseEnded) return;
+    if (this.deliveryComplete(gen)) this.settle(gen);
+    else if (!gen.watchdog) this.scheduleWatchdog(gen);
+  }
+
+  // The server stops speech progress for some turns, such as a cleared tool turn
+  private scheduleWatchdog(gen: ResponseGeneration): void {
+    const bytesSeen = gen.audioBytes;
+    const playedBefore = gen.bytesPlayed;
+    const unplayedMs = (Math.max(bytesSeen - playedBefore, 0) / this.bytesPerSecond()) * 1000;
+
+    gen.watchdog = setTimeout(() => {
+      gen.watchdog = undefined;
+      if (this.generations.get(gen.turnId) !== gen) return;
+      if (this.deliveryComplete(gen)) {
+        this.settle(gen);
+        return;
+      }
+      if (gen.audioBytes > bytesSeen || gen.bytesPlayed !== playedBefore) {
+        this.scheduleWatchdog(gen);
+        return;
+      }
+      if (gen.rawText !== "" && !this.textFullySpoken(gen)) {
+        logger.warn(
+          `settling turn ${gen.turnId} with an incomplete transcript ` +
+            `(${gen.spokenText.length}/${gen.rawText.length} characters spoken)`,
+        );
+      }
+      this.settle(gen);
+    }, unplayedMs + SETTLE_GRACE_MS);
+  }
+
+  private settle(gen: ResponseGeneration): void {
+    clearTimeout(gen.watchdog);
+    gen.watchdog = undefined;
+    if (this.generations.get(gen.turnId) !== gen) return;
+    this.generations.delete(gen.turnId);
+
     // Without any text the transcription synchronizer never ends its text segment
-    if (gen.audioTranscript === "") gen.textStream.push("");
+    if (!gen.sentText) gen.textStream.push("");
     gen.textStream.close();
     gen.audioStream.close();
     gen.functionStream.close();
     gen.messageStream.close();
   }
 
-  private removeWaiter(resolve: (ev: GenerationCreatedEvent) => void): void {
-    this.replyWaiters = this.replyWaiters.filter((w) => w !== resolve);
+  private settleAll(): void {
+    for (const gen of [...this.generations.values()]) this.settle(gen);
+  }
+
+  private removeRequest(request: ReplyRequest): void {
+    this.openRequests = this.openRequests.filter((r) => r !== request);
   }
 }
