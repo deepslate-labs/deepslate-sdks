@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Plain serializable shapes surfaced to callers. These intentionally avoid any
-// generated protobuf types so consumers never touch @deepslate-labs/proto.
-
-/** A tool the model may call. */
+/** A function the model may call. */
 export interface FunctionDefinition {
   name: string;
   description?: string;

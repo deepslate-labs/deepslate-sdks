@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Manages a single logical Deepslate realtime connection. Server events are
-// delivered through a typed EventEmitter (see events.ts). Messages sent before
-// the session is ready are buffered and flushed on SessionReady.
 import {
   create,
   fromBinary,
@@ -67,6 +64,11 @@ function rawDataToUint8(data: WebSocket.RawData): Uint8Array {
   return new Uint8Array(data as ArrayBuffer);
 }
 
+/**
+ * A Deepslate realtime session that reconnects on failure.
+ *
+ * Input sent before the server is ready is buffered and sent once it is.
+ */
 export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> {
   private ownsClient = false;
   private currentTools: FunctionTool[] = [];
@@ -101,7 +103,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     this.fire("socketError", err);
   };
 
-  /** Create a session together with its own BaseDeepslateClient. */
+  /** Creates a session with a client of its own. */
   static create(
     options: DeepslateOptions,
     opts: DeepslateSessionCreateOptions = {},
@@ -133,7 +135,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     return this.channelsValue;
   }
 
-  /** Spawn the background loop that drives client.runWithRetry(). Idempotent. */
+  /** Starts connecting in the background. Calling it again while running does nothing. */
   start(): void {
     if (this.mainPromise) return;
     this.shouldStop = false;
@@ -148,7 +150,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     });
   }
 
-  /** Stop the session and (if owned) close the client. */
+  /** Stops the session and closes the client if the session created it. */
   async close(): Promise<void> {
     this.shouldStop = true;
     this.closing = true;
@@ -159,16 +161,12 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     if (this.mainPromise) {
       try {
         await this.mainPromise;
-      } catch {
-        // run loop errors are surfaced via the fatalError event
-      }
+      } catch {}
     }
     this.mainPromise = undefined;
     if (this.ownsClient) await this.client.aclose();
     this.client.off("socketError", this.onSocketError);
   }
-
-  // ---- public send API ----
 
   async sendAudio(
     pcm: Uint8Array,
@@ -227,7 +225,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     return packetId;
   }
 
-  /** Explicitly initialize the session without sending audio (text-only flows). */
+  /** Initializes the session without sending audio, if connected. */
   async initialize(sampleRate = 24000, channels = 1): Promise<void> {
     this.ensureInitialized(sampleRate, channels);
   }
@@ -251,10 +249,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     });
   }
 
-  /**
-   * Persist tool definitions and sync them to the server. Passing an empty
-   * array is valid and clears all server-side tools.
-   */
+  /** Replaces the tools the model may call. An empty array removes all tools. */
   async updateTools(tools: FunctionTool[]): Promise<void> {
     this.currentTools = tools;
     const msg = this.buildUpdateToolsMessage(tools);
@@ -338,8 +333,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
       },
     });
   }
-
-  // ---- internals ----
 
   private nextPacketId(): number {
     this.packetIdCounter += 1;
@@ -430,7 +423,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     const toolDefinitions = tools.map((tool) => ({
       name: tool.function.name ?? "",
       description: tool.function.description ?? "",
-      // proto Struct field is typed as JsonObject in protobuf-es.
       parameters: (tool.function.parameters ?? {}) as JsonObject,
     }));
     return create(ServiceBoundMessageSchema, {

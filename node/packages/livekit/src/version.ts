@@ -12,10 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/**
- * This package's version, compiled in at build time.
- *
- * The release workflow stamps this from the git tag (alongside package.json)
- * before building, so published artifacts carry the real version.
- */
 export const VERSION = "0.0.0";

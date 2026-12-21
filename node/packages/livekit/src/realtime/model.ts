@@ -12,15 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Deepslate realtime model for @livekit/agents (Node).
-//
-// RealtimeModel resolves core options; DeepslateRealtimeSession subscribes to the
-// core DeepslateSession events and translates each into the framework's
-// generation/stream primitives. All protobuf details stay in @deepslate-labs/core.
 import { AudioFrame } from "@livekit/rtc-node";
-// The realtime API is exposed under the `llm` namespace of @livekit/agents, so
-// we re-bind the names this module uses. (Values are destructured; the
-// type-only members are aliased.)
 import { llm, version as livekitAgentsVersion } from "@livekit/agents";
 
 const { ChatContext, FunctionCall, RealtimeError, ToolContext, isFunctionTool, toJsonSchema } = llm;
@@ -67,17 +59,12 @@ export interface RealtimeModelOptions {
   maxRetries?: number;
 }
 
-/** Internal state for an in-flight response generation. */
 interface ResponseGeneration {
   messageStream: Pushable<MessageGeneration>;
   functionStream: Pushable<FunctionCall>;
-  // We only ever emit plain strings; ReadableStream<string> is assignable to
-  // the framework's ReadableStream<string | TimedString> sink.
   textStream: Pushable<string>;
   audioStream: Pushable<AudioFrame>;
   responseId: string;
-  // Accumulated text fragments + audio transcripts. Used to detect audio-only
-  // turns so the text segment can be closed in step with the audio.
   audioTranscript: string;
   uninterruptable: boolean;
 }
@@ -86,7 +73,6 @@ let responseCounter = 0;
 const shortId = (prefix: string): string => `${prefix}${(responseCounter++).toString(36)}_${Date.now().toString(36)}`;
 
 export class RealtimeModel extends llm.RealtimeModel {
-  /** Resolved core options; shared with each session. */
   readonly opts: ResolvedDeepslateOptions;
   readonly vad?: VadConfig;
   readonly ttsConfig?: TtsConfig;
@@ -97,10 +83,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       messageTruncation: true,
       turnDetection: true,
       userTranscription: true,
-      // Deepslate auto-generates the reply after a tool call
-      // (handle_tool_call_response -> dispatch_inference). Must be true,
-      // otherwise @livekit/agents interrupts and fires a competing reply
-      // that truncates the server's auto-reply.
+      // The server replies to tool output itself. With false, @livekit/agents
+      // interrupts that reply and requests a second one.
       autoToolReplyGeneration: true,
       audioOutput,
       manualFunctionCalls: false,
@@ -139,9 +123,7 @@ export class RealtimeModel extends llm.RealtimeModel {
     return new DeepslateRealtimeSession(this);
   }
 
-  async close(): Promise<void> {
-    // No shared resources to release; sessions own their core session.
-  }
+  async close(): Promise<void> {}
 }
 
 export class DeepslateRealtimeSession extends llm.RealtimeSession {
@@ -164,11 +146,8 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
 
   private audioChain: Promise<unknown> = Promise.resolve();
 
-  // Serializes tool-choice syncs so overlapping updates reach the server in
-  // call order, and stays awaitable so close() can drain any in-flight sync.
   private toolSyncChain: Promise<void> = Promise.resolve();
 
-  // queryId → settlers for in-flight side-channel conversation queries.
   private readonly pendingQueries = new Map<
     string,
     { resolve: (text: string) => void; reject: (err: Error) => void }
@@ -272,7 +251,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }
 
   pushAudio(frame: AudioFrame): void {
-    // Copy out of the frame's backing buffer — it may be reused after return.
     const pcm = new Uint8Array(
       frame.data.buffer.slice(
         frame.data.byteOffset,
@@ -322,9 +300,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     return promise;
   }
 
-  async commitAudio(): Promise<void> {
-    // Deepslate uses server-side VAD for auto-commit.
-  }
+  async commitAudio(): Promise<void> {}
 
   async clearAudio(): Promise<void> {
     logger.warn("clearAudio not yet supported by the Deepslate backend");
@@ -339,21 +315,15 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     audioEndMs: number;
     modalities?: ("text" | "audio")[];
     audioTranscript?: string;
-  }): Promise<void> {
-    // Deepslate handles truncation server-side automatically.
-  }
+  }): Promise<void> {}
 
   override async close(): Promise<void> {
     this.closeCurrentGeneration();
-    // Drain any in-flight tool-choice sync before tearing down the transport
-    // (the chain never rejects, so no need to guard).
     await this.toolSyncChain;
     this.failPendingQueries("the session was closed");
     await this.session.close();
     await super.close();
   }
-
-  // ---- extra Deepslate-specific helpers ----
 
   async sendText(
     text: string,
@@ -369,16 +339,15 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     uninterruptable = false,
   ): Promise<void> {
     await this.session.initialize();
-    // Consumed by the next createGeneration() so the playbackBufferClear
-    // handler can tell this generation apart from a normal, barge-in-able one.
     this.pendingUninterruptable = uninterruptable;
     await this.session.sendDirectSpeech(text, includeInHistory, uninterruptable);
   }
 
   /**
-   * Run a one-shot side-channel inference against the current conversation.
-   * Resolves with the model's complete text reply (via the
-   * `conversationQueryResult` core event).
+   * Asks the model a one-off question about the conversation and resolves with its text reply.
+   *
+   * Throws if neither `prompt` nor `instructions` is given. The promise rejects
+   * with a RealtimeError if the session closes or reconnects before the reply arrives.
    */
   async queryConversation(prompt?: string, instructions?: string): Promise<string> {
     const queryId = shortId("query_");
@@ -398,8 +367,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   async exportChatHistory(awaitPending = false, excludeAudio = false): Promise<void> {
     await this.session.exportChatHistory(awaitPending, excludeAudio);
   }
-
-  // ---- core event wiring ----
 
   private wireCoreEvents(): void {
     this.session.on("textFragment", (text) => {
@@ -442,12 +409,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     });
 
     this.session.on("playbackBufferClear", () => {
-      // An uninterruptable generation (speakDirect(..., uninterruptable=true))
-      // keeps streaming audio from the server regardless of user speech;
-      // closing it here would just make ensureGeneration() spin up a new
-      // generation for the remaining audio, causing livekit-agents to restart
-      // playout mid-utterance (audible stutter) instead of leaving the one
-      // continuous stream alone.
+      // Closing an uninterruptable generation would restart its playout mid-utterance
       if (this.currentGeneration && !this.currentGeneration.uninterruptable) {
         this.emit("input_speech_started", {});
         this.closeCurrentGeneration();
@@ -473,8 +435,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     this.session.on("fatalError", (err) => {
       this.emitError(err, false);
     });
-
-    // ---- Deepslate-specific extras (not consumed by the agent loop) ----
 
     this.session.on("connecting", () => {
       // The server drops queries of the previous connection
@@ -534,13 +494,9 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   }
 
   private syncToolChoice(): Promise<void> {
-    // Chain onto the previous sync so updates are serialized in call order.
     const next = this.toolSyncChain.then(() =>
       this.session.updateTools(this.effectiveToolsDicts()),
     );
-    // Keep the tracked chain non-rejecting so a failed sync neither breaks
-    // serialization nor leaves an unhandled rejection when fired-and-forgotten
-    // by updateOptions(). Direct awaiters of `next` still observe the error.
     this.toolSyncChain = next.catch((err) => {
       logger.error("tool_choice sync failed:", err);
     });
@@ -604,10 +560,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     const gen = this.currentGeneration;
     if (!gen) return;
     this.currentGeneration = null;
-    // In TTS mode the server streams audio with no transcript, so textStream
-    // never receives data and the transcription synchronizer's text segment is
-    // left unterminated. Emit an empty fragment so the text segment closes in
-    // step with the audio.
+    // Without any text the transcription synchronizer never ends its text segment
     if (gen.audioTranscript === "") gen.textStream.push("");
     gen.textStream.close();
     gen.audioStream.close();

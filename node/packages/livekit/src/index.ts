@@ -12,14 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Public API for @deepslate-labs/livekit.
 export {
   RealtimeModel,
   DeepslateRealtimeSession,
   type RealtimeModelOptions,
 } from "./realtime/model.js";
 
-// Re-export the core config types callers need to construct a model.
 export {
   ConcurrencyLimitError,
   DeepslateModel,
