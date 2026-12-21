@@ -66,6 +66,19 @@ function rawDataToUint8(data: WebSocket.RawData): Uint8Array {
   return new Uint8Array(data as ArrayBuffer);
 }
 
+// The initialize request carries the current prompt, tools and audio format, and buffered audio is stale by then
+function supersededByInit(msg: ServiceBoundMessage): boolean {
+  switch (msg.payload.case) {
+    case "reconfigureSessionRequest":
+    case "updateToolDefinitionsRequest":
+      return true;
+    case "userInput":
+      return msg.payload.value.input.case === "audioData";
+    default:
+      return false;
+  }
+}
+
 /**
  * A Deepslate realtime session that reconnects on failure.
  *
@@ -444,10 +457,8 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   private runWs(ws: WebSocket): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.ws = ws;
-      // Audio buffered while no session was ready is stale by now
-      this.pendingBeforeInit = this.pendingBeforeInit.filter(
-        (m) => m.payload.case !== "userInput" || m.payload.value.input.case !== "audioData",
-      );
+      const hadInput = this.pendingBeforeInit.length > 0;
+      this.pendingBeforeInit = this.pendingBeforeInit.filter((m) => !supersededByInit(m));
       let settled = false;
       logger.info(
         `DeepslateSession: connected to Deepslate Realtime API (${this.client.userAgent})`,
@@ -455,7 +466,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
 
       if (this.initSampleRate !== null && this.initChannels !== null) {
         this.ensureInitialized(this.initSampleRate, this.initChannels);
-      } else if (this.pendingBeforeInit.length > 0) {
+      } else if (hadInput) {
         this.ensureInitialized(this.sampleRateValue ?? 24000, this.channelsValue ?? 1);
       }
 

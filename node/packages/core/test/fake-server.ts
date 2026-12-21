@@ -43,15 +43,18 @@ export class FakeServer {
   private held: (() => void) | null = null;
   private holdNext = false;
   private rejectNext = false;
+  private withholdReady = false;
 
   private constructor(private readonly wss: WebSocketServer) {
     wss.on("connection", (ws) => {
       const conn = new Connection(ws);
+      const ready = !this.withholdReady;
+      this.withholdReady = false;
       this.connections.push(conn);
       ws.on("message", (data) => {
         const msg = fromBinary(ServiceBoundMessageSchema, data as Buffer);
         conn.received.push(msg);
-        if (msg.payload.case === "initializeSessionRequest") {
+        if (msg.payload.case === "initializeSessionRequest" && ready) {
           conn.push({ payload: { case: "sessionReady", value: {} } });
         }
       });
@@ -71,6 +74,11 @@ export class FakeServer {
 
   get url(): string {
     return `ws://127.0.0.1:${(this.wss.address() as AddressInfo).port}`;
+  }
+
+  /** Never sends SessionReady on the next connection. */
+  withholdNextReady(): void {
+    this.withholdReady = true;
   }
 
   /** Answers the next client handshake with HTTP 503, which clients retry. */
