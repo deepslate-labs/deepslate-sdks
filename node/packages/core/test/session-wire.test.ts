@@ -189,3 +189,61 @@ test("input sent right after a ready connection drops reaches the next connectio
     ["Hello"],
   );
 });
+
+function tool(name: string) {
+  return { type: "function" as const, function: { name, description: "", parameters: {} } };
+}
+
+test("tools set after a connection dropped during its handshake win over older updates", async () => {
+  const session = newSession();
+  await session.updateTools([tool("a")]);
+  await session.sendText("Hi");
+  server.holdNextHandshake();
+  session.start();
+  await until(() => server.handshakeHeld);
+  server.withholdNextReady();
+  const count = server.connections.length;
+  server.release();
+  await until(() => server.connections.length > count);
+  const first = server.connections[count];
+  await until(() => first.payloads("initializeSessionRequest").length === 1);
+
+  await session.updateTools([]);
+  first.close();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await session.updateTools([tool("c")]);
+  const ready = new Promise<void>((resolve) => session.once("sessionInitialized", resolve));
+  await ready;
+  const conn = server.connections[count + 1];
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await session.close();
+
+  const updates = conn.payloads("updateToolDefinitionsRequest");
+  assert.deepEqual(
+    updates.at(-1)?.toolDefinitions.map((t) => t.name),
+    ["c"],
+  );
+});
+
+test("the server's input format matches the session's after audio buffered across a drop", async () => {
+  const session = newSession();
+  await session.sendAudio(new Uint8Array(480), 24000, 1);
+  const first = await connect(session);
+  const count = server.connections.length;
+
+  first.close();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await session.sendAudio(new Uint8Array(960), 48000, 1);
+  const ready = new Promise<void>((resolve) => session.once("sessionInitialized", resolve));
+  await ready;
+  const conn = server.connections[count];
+  await session.sendAudio(new Uint8Array(480), 24000, 1);
+  await until(() => conn.payloads("userInput").length >= 1);
+  await session.close();
+
+  let serverRate = conn.payloads("initializeSessionRequest")[0].inputAudioLine?.sampleRate;
+  for (const r of conn.payloads("reconfigureSessionRequest")) {
+    if (r.inputAudioLine) serverRate = r.inputAudioLine.sampleRate;
+  }
+  assert.equal(serverRate, 24000);
+});
