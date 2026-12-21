@@ -87,7 +87,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   private packetIdCounter = 0;
   private pendingBeforeInit: ServiceBoundMessage[] = [];
   private pendingQueryIds: string[] = [];
-  private everInitialized = false;
 
   private mainPromise: Promise<void> | undefined;
 
@@ -144,10 +143,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     this.closing = false;
     this.mainPromise = this.client.runWithRetry((ws) => this.runWs(ws), {
       shouldContinue: () => !this.shouldStop,
-      onConnecting: () => {
-        this.resetState();
-        this.fire("connecting");
-      },
       onFatalError: (err) => this.fire("fatalError", err),
     });
   }
@@ -341,28 +336,22 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     return this.packetIdCounter;
   }
 
-  private resetState(): void {
+  private endConnection(): void {
+    const wasReady = this.sessionInitializedFlag;
     this.ws = null;
     this.sessionInitializedFlag = false;
     this.initRequestSent = false;
-    this.packetIdCounter = 0;
-    if (this.everInitialized) {
-      this.sampleRateValue = null;
-      this.channelsValue = null;
-      this.pendingBeforeInit = [];
-      this.pendingQueryIds = [];
-    } else {
-      // Buffered audio would collide with post-connect packet ids. Text keeps its ids.
-      this.pendingBeforeInit = this.pendingBeforeInit.filter((m) => {
-        if (m.payload.case !== "userInput") return true;
-        const input = m.payload.value;
-        if (input.input.case !== "textData") return false;
-        this.packetIdCounter = Math.max(this.packetIdCounter, Number(input.packetId));
-        return true;
-      });
-    }
     this.closing = false;
+    if (!wasReady) return;
+
+    this.packetIdCounter = 0;
+    this.sampleRateValue = null;
+    this.channelsValue = null;
+    this.pendingBeforeInit = [];
+    this.pendingQueryIds = [];
+    this.fire("disconnected");
   }
+
 
   private ensureInitialized(sampleRate: number, channels: number): void {
     if (this.sessionInitializedFlag || this.initRequestSent || this.ws === null) {
@@ -455,6 +444,10 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   private runWs(ws: WebSocket): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.ws = ws;
+      // Audio buffered while no session was ready is stale by now
+      this.pendingBeforeInit = this.pendingBeforeInit.filter(
+        (m) => m.payload.case !== "userInput" || m.payload.value.input.case !== "audioData",
+      );
       let settled = false;
       logger.info(
         `DeepslateSession: connected to Deepslate Realtime API (${this.client.userAgent})`,
@@ -495,16 +488,20 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
         logger.error(
           `DeepslateSession: WebSocket closed unexpectedly: code=${code}, reason=${reasonStr}`,
         );
-        settle(() =>
+        settle(() => {
+          this.endConnection();
           reject(
             new RetriableError(
               `WebSocket closed unexpectedly: code=${code}, reason=${reasonStr}`,
             ),
-          ),
-        );
+          );
+        });
       };
       const onError = (err: Error) => {
-        settle(() => reject(new RetriableError(err.message)));
+        settle(() => {
+          this.endConnection();
+          reject(new RetriableError(err.message));
+        });
       };
 
       ws.on("message", onMessage);
@@ -520,7 +517,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
         for (const pending of this.pendingBeforeInit) this.send(pending);
         this.pendingBeforeInit = [];
         this.sessionInitializedFlag = true;
-        this.everInitialized = true;
         this.fire("sessionInitialized");
         break;
       }

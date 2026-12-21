@@ -84,7 +84,6 @@ const RETRIABLE_4XX = new Set([408, 429]);
 export interface RunWithRetryHandlers {
   /** Stops the retry loop once it returns false. */
   shouldContinue: () => boolean;
-  onConnecting: () => void;
   /**
    * Receives the error that ends the loop: a rejected handshake, an error that
    * is not retriable, or the last error once retries are exhausted.
@@ -236,13 +235,12 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
     runSession: (ws: WebSocket) => Promise<void>,
     handlers: RunWithRetryHandlers,
   ): Promise<void> {
-    const { shouldContinue, onConnecting, onFatalError } = handlers;
+    const { shouldContinue, onFatalError } = handlers;
     let numRetries = 0;
     const maxRetries = this.opts.maxRetries;
 
     while (shouldContinue() && !this.aborted) {
       try {
-        onConnecting();
         const ws = await this.connect();
         await runSession(ws);
         numRetries = 0;

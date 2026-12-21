@@ -149,7 +149,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
   private toolsDicts: DeepslateFunctionTool[] = [];
   private toolChoice: ToolChoice | null = null;
   private historySynced = false;
-  private wasReady = false;
   private readonly outstandingToolCalls = new Set<string>();
 
   private readonly generations = new Map<number, ResponseGeneration>();
@@ -518,9 +517,9 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       this.emitError(err, false);
     });
 
-    this.session.on("connecting", () => {
+    this.session.on("disconnected", () => {
       // The server drops queries of the previous connection
-      if (this.wasReady) this.failPendingQueries("the session reconnected");
+      this.failPendingQueries("the session reconnected");
       this.outstandingToolCalls.clear();
       // Turn ids restart on a new connection
       this.settleAll();
@@ -528,7 +527,6 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     });
 
     this.session.on("sessionInitialized", () => {
-      this.wasReady = true;
       this.emit("session_initialized", undefined);
     });
 

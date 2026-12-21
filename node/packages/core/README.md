@@ -281,7 +281,7 @@ Subscribe with `session.on(event, listener)`. Event payloads are strongly typed 
 
 | Event | Listener signature | Emitted when |
 |---|---|---|
-| `connecting` | `()` | A connection attempt starts |
+| `disconnected` | `()` | A ready session lost its connection. Its pending queries are dropped, and new input is buffered until the session is ready again |
 | `sessionInitialized` | `()` | Session is fully initialized and ready to accept messages |
 | `textFragment` | `(text: string, turnId: number \| null)` | Model streams a text token (faster than realtime, see note below) |
 | `audioChunk` | `(pcm: Uint8Array, sampleRate: number, channels: number, turnId: number \| null)` | Model streams a TTS audio chunk |
