@@ -41,8 +41,8 @@ export type DeepslateSessionEvents = {
   chatHistory: (messages: ChatMessage[]) => void;
   /** The reply to a `sendConversationQuery` call. */
   conversationQueryResult: (queryId: string, text: string) => void;
-  /** A new connection attempt. Queries still pending from a connection that was ready are dropped. */
-  connecting: () => void;
+  /** A ready session lost its connection. Its pending queries are dropped, and new input is buffered until the session is ready again. */
+  disconnected: () => void;
   /** The server accepted the session, and buffered input has been sent. */
   sessionInitialized: () => void;
   /** The error that ended the session. */

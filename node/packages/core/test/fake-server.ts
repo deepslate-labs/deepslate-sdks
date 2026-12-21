@@ -40,6 +40,7 @@ export class FakeServer {
   readonly connections: Connection[] = [];
   private held: (() => void) | null = null;
   private holdNext = false;
+  private rejectNext = false;
 
   private constructor(private readonly wss: WebSocketServer) {
     wss.on("connection", (ws) => {
@@ -70,6 +71,11 @@ export class FakeServer {
     return `ws://127.0.0.1:${(this.wss.address() as AddressInfo).port}`;
   }
 
+  /** Answers the next client handshake with HTTP 503, which clients retry. */
+  rejectNextHandshake(): void {
+    this.rejectNext = true;
+  }
+
   /** Holds the next client handshake open until `release()` is called. */
   holdNextHandshake(): void {
     this.holdNext = true;
@@ -89,7 +95,12 @@ export class FakeServer {
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
   }
 
-  private admit(accept: (ok: boolean) => void): void {
+  private admit(accept: (ok: boolean, code?: number) => void): void {
+    if (this.rejectNext) {
+      this.rejectNext = false;
+      accept(false, 503);
+      return;
+    }
     if (!this.holdNext) {
       accept(true);
       return;

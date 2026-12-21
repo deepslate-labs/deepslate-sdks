@@ -142,3 +142,50 @@ test("tool responses and playback reports are dropped during a reconnect", async
     ["Hello"],
   );
 });
+
+test("input sent after a ready connection drops reaches the next ready connection", async () => {
+  const session = newSession();
+  const results: [string, string][] = [];
+  session.on("conversationQueryResult", (id, text) => results.push([id, text]));
+  await session.sendText("Hi");
+  const first = await connect(session);
+  const count = server.connections.length;
+
+  server.rejectNextHandshake();
+  first.close();
+  await until(() => !session.sessionInitialized);
+  await session.sendText("Hello");
+  await session.sendConversationQuery("q1", "Summarize");
+  await until(() => server.connections.length > count, 15000);
+  const conn = server.connections[count];
+  await until(() => conn.payloads("conversationQuery").length === 1);
+  conn.push({ payload: { case: "conversationQueryResult", value: { text: "summary" } } });
+  await until(() => results.length === 1);
+  await session.close();
+
+  assert.deepEqual(
+    conn.payloads("userInput").map((i) => i.input.value?.data),
+    ["Hello"],
+  );
+  assert.deepEqual(results, [["q1", "summary"]]);
+});
+
+test("input sent right after a ready connection drops reaches the next connection", async () => {
+  const session = newSession();
+  await session.sendText("Hi");
+  const first = await connect(session);
+  const count = server.connections.length;
+
+  first.close();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await session.sendText("Hello");
+  await until(() => server.connections.length > count, 10000);
+  const conn = server.connections[count];
+  await until(() => conn.payloads("userInput").length === 1);
+  await session.close();
+
+  assert.deepEqual(
+    conn.payloads("userInput").map((i) => i.input.value?.data),
+    ["Hello"],
+  );
+});
