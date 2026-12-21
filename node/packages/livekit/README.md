@@ -32,7 +32,7 @@ npm install @deepslate-labs/livekit
 
 ### Requirements
 
-- Node.js 22 or higher, as required by `@livekit/agents`
+- Node.js 22 or higher
 
 ### Peer dependencies
 
