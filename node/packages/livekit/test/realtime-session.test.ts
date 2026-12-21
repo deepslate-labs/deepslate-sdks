@@ -377,3 +377,25 @@ test("a reconnect settles open turns", async () => {
   await until(() => turns[0].closed, 5000);
   await session.close();
 });
+
+test("a tool call for a settled turn leaves pending reply requests alone", async () => {
+  const { session, conn } = await readySession();
+  const push = conn.push.bind(conn);
+  const created: boolean[] = [];
+  session.on("generation_created", (ev: llm.GenerationCreatedEvent) => created.push(ev.userInitiated));
+
+  begin(push, 1);
+  end(push, 1);
+  await until(() => created.length === 1);
+  const reply = session.generateReply();
+  push({
+    payload: { case: "toolCallRequest", value: { id: "call_1", name: "lookup", parameters: {}, turnId: 1 } },
+  });
+  await sleep(100);
+  begin(push, 2);
+  const ev = await reply;
+  await session.close();
+
+  assert.equal(ev.userInitiated, true);
+  assert.deepEqual(created, [true, false, true]);
+});

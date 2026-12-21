@@ -459,7 +459,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       const reopened = !gen;
       if (!gen) {
         logger.warn(`tool call ${name}(${callId}) arrived after turn ${id} settled`);
-        gen = this.createGeneration(id);
+        gen = this.createGeneration(id, true);
       }
 
       this.outstandingToolCalls.add(callId);
@@ -594,10 +594,11 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
     return this.generations.get(turnId ?? this.lastTurnId ?? 0);
   }
 
-  private createGeneration(turnId: number): ResponseGeneration {
-    const request = this.openRequests.shift();
-    const uninterruptable = this.pendingUninterruptable;
-    this.pendingUninterruptable = false;
+  // A reopened turn belongs to an earlier response, so it takes no pending request or speech flag
+  private createGeneration(turnId: number, reopened = false): ResponseGeneration {
+    const request = reopened ? undefined : this.openRequests.shift();
+    const uninterruptable = !reopened && this.pendingUninterruptable;
+    if (!reopened) this.pendingUninterruptable = false;
 
     const responseId = shortId("resp_");
     const gen: ResponseGeneration = {
