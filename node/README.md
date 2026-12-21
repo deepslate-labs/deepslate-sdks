@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Documentation](https://img.shields.io/badge/docs-deepslate.eu-green)](https://docs.deepslate.eu/)
-[![Node](https://img.shields.io/badge/node-18+-blue.svg)](https://nodejs.org/)
+[![Node](https://img.shields.io/badge/node-18%2B%20%7C%20livekit%2022%2B-blue.svg)](https://nodejs.org/)
 
 Official Node/TypeScript SDKs for [Deepslate's](https://deepslate.eu/) realtime voice AI API.
 
