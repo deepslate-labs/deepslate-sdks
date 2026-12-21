@@ -20,6 +20,7 @@ WebSocket connection.
 - **Function Tools** — Define and invoke tools using LiveKit's `llm.tool()` helper
 - **Flexible TTS** — Server-side TTS via Deepslate-hosted (cloned) voices or ElevenLabs, with automatic context truncation on interruption
 - **Automatic Interruption Handling** — Truncates the in-flight response when users interrupt
+- **Live Transcripts** — The agent transcript comes from the server's playback reports, so an interrupted reply matches the server's history
 
 ---
 
@@ -272,6 +273,44 @@ const session = new voice.AgentSession({
 });
 await session.start({ agent: new Assistant(), room: ctx.room });
 ```
+
+---
+
+## Live Transcripts
+
+With `ttsConfig` set, the plugin builds the agent transcript from the server's playback reports. After an interruption, the reply that LiveKit records matches the server's own history word for word.
+
+The realtime session also emits two text events:
+
+| Event | Payload | Pacing | Meaning |
+|---|---|---|---|
+| `model_text_fragment` | `{ text, turnId }` | Faster than realtime, ahead of speech synthesis | What the model intends to say |
+| `audio_transcript` | `text` | Follows playback | About what the caller has heard. The server times it, so it can land slightly ahead of or behind playback |
+
+`turnId` is `null` when the server sent no turn id.
+
+Get the session from inside your agent:
+
+```ts
+import { voice } from "@livekit/agents";
+import type { DeepslateRealtimeSession } from "@deepslate-labs/livekit";
+
+class Assistant extends voice.Agent {
+  async onEnter(): Promise<void> {
+    const rt = this.getActivityOrThrow().realtimeLLMSession as DeepslateRealtimeSession;
+
+    rt.on("model_text_fragment", (ev: { text: string; turnId: number | null }) => {
+      process.stdout.write(ev.text);
+    });
+
+    rt.on("audio_transcript", (text: string) => {
+      console.log(`heard: ${JSON.stringify(text)}`);
+    });
+  }
+}
+```
+
+On an interrupted turn, `model_text_fragment` has usually emitted text that was never spoken. Use `audio_transcript` when you need what the caller heard.
 
 ---
 
