@@ -296,7 +296,7 @@ Subscribe with `session.on(event, listener)`. Event payloads are strongly typed 
 | `playbackBufferClear` | `()` | Server cleared its audio playback buffer |
 | `chatHistory` | `(messages: ChatMessage[])` | Chat history export received |
 | `conversationQueryResult` | `(queryId: string, text: string)` | Side-channel query result received |
-| `error` | `(category: string, message: string, traceId: string \| null)` | Server sent an error notification |
+| `error` | `(category: string, message: string, traceId: string \| null)` | Server sent an error notification. The server closes the connection after it |
 | `fatalError` | `(err: Error)` | All reconnect retries exhausted, or the handshake was rejected (`HandshakeRejectedError`) |
 | `socketError` | `(err: Error)` | Background WebSocket error (logging/observability only; does not affect the run loop) |
 

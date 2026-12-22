@@ -10,7 +10,12 @@ import {
 } from "@deepslate-labs/proto";
 import { WebSocketServer, type WebSocket } from "ws";
 
-export { ChatDeliveryStatus, ChatMessageRole, VadState } from "@deepslate-labs/proto";
+export {
+  ChatDeliveryStatus,
+  ChatMessageRole,
+  SessionErrorCategory,
+  VadState,
+} from "@deepslate-labs/proto";
 
 type Payload = NonNullable<ServiceBoundMessage["payload"]["case"]>;
 type PayloadValue<K extends Payload> = Extract<

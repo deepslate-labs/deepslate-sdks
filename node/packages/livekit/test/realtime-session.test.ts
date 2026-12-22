@@ -11,6 +11,7 @@ import {
   ChatDeliveryStatus,
   ChatMessageRole,
   FakeServer,
+  SessionErrorCategory,
   VadState,
   until,
   type Connection,
@@ -398,4 +399,22 @@ test("a tool call for a settled turn leaves pending reply requests alone", async
 
   assert.equal(ev.userInitiated, true);
   assert.deepEqual(created, [true, false, true]);
+});
+
+test("only a configuration error from the server is unrecoverable", async () => {
+  const { session, conn } = await startSession(newModel());
+  const recoverable: Record<string, boolean> = {};
+  session.on("error", (ev: llm.RealtimeModelError) => {
+    recoverable[ev.error.message.includes("CONFIGURATION") ? "configuration" : "protocol"] = ev.recoverable;
+  });
+  session.generateReply().catch(() => {});
+  await until(() => conn.payloads("triggerInference").length === 1);
+
+  for (const category of [SessionErrorCategory.ERROR_PROTOCOL, SessionErrorCategory.ERROR_CONFIGURATION]) {
+    conn.push({ payload: { case: "error", value: { category, message: "test" } } });
+  }
+  await until(() => Object.keys(recoverable).length === 2);
+  await session.close();
+
+  assert.deepEqual(recoverable, { protocol: true, configuration: false });
 });

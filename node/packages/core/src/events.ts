@@ -31,7 +31,7 @@ export type DeepslateSessionEvents = {
     params: Record<string, unknown>,
     turnId: number | null,
   ) => void;
-  /** A server error notification that leaves the connection open. */
+  /** A server error notification. The server closes the connection after it. */
   error: (category: string, message: string, traceId: string | null) => void;
   responseBegin: (turnId: number) => void;
   responseEnd: (turnId: number) => void;
