@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Protobuf construction/parsing helpers.
-//
-// Note: protobuf-es v2 represents google.protobuf.Struct fields directly as
-// plain JsonObject values, so Struct conversion helpers are unnecessary —
-// objects pass through unchanged.
 import { create, fromJson } from "@bufbuild/protobuf";
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
 import {
@@ -44,7 +39,6 @@ import {
 } from "./options.js";
 import type { ChatMessage, ContentBlock } from "./types.js";
 
-/** Map the public string TriggerMode to the numeric proto enum. */
 export const TRIGGER_MODE_MAP: Record<TriggerMode, InferenceTriggerMode> = {
   [TriggerMode.NO_TRIGGER]: InferenceTriggerMode.NO_TRIGGER,
   [TriggerMode.QUEUE]: InferenceTriggerMode.QUEUE,
@@ -63,7 +57,7 @@ const HOSTED_TTS_MODE_MAP: Record<HostedTtsMode, ProtoHostedTtsMode> = {
   [HostedTtsMode.LOW_LATENCY]: ProtoHostedTtsMode.LOW_LATENCY,
 };
 
-/** Convert milliseconds to a proto Duration init ({ seconds: bigint, nanos }). */
+/** Converts milliseconds to a protobuf Duration. */
 export function durationFromMs(ms: number): { seconds: bigint; nanos: number } {
   return {
     seconds: BigInt(Math.floor(ms / 1000)),
@@ -72,9 +66,10 @@ export function durationFromMs(ms: number): { seconds: bigint; nanos: number } {
 }
 
 /**
- * Build the WebSocket URL for the Deepslate realtime endpoint.
- * https → wss, http → ws; preserves host and port. When `model` is given it
- * is appended as the last path segment; otherwise the platform default is used.
+ * Builds the URL of the Deepslate realtime endpoint.
+ *
+ * The scheme of `baseUrl` changes from https to wss and from http to ws, and
+ * its path is dropped. `model` is appended as the last path segment if given.
  */
 export function buildWsUrl(
   baseUrl: string,
@@ -91,7 +86,6 @@ export function buildWsUrl(
   return model ? `${url}/${encodeURIComponent(model)}` : url;
 }
 
-/** Build an InitializeSessionRequest from core configuration objects. */
 export function buildInitializeRequest(params: {
   sampleRate: number;
   numChannels: number;
@@ -141,7 +135,6 @@ export function buildInitializeRequest(params: {
   });
 }
 
-/** Build the InitializeSessionRequest from resolved options + configs. */
 export function buildInitializeRequestFromOptions(
   options: ResolvedDeepslateOptions,
   vadConfig: VadConfig,
@@ -192,7 +185,6 @@ function buildTtsConfiguration(ttsConfig?: TtsConfig): TtsConfigurationInit {
     };
   }
 
-  // hosted
   return {
     provider: {
       case: "hosted",
@@ -207,7 +199,7 @@ function buildTtsConfiguration(ttsConfig?: TtsConfig): TtsConfigurationInit {
   };
 }
 
-/** Convert a proto ChatHistory into plain ChatMessage objects. */
+/** Converts a protobuf chat history into plain messages, dropping content blocks of unknown types. */
 export function parseChatHistory(chatHistory: ChatHistory): ChatMessage[] {
   const messages: ChatMessage[] = [];
 

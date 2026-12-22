@@ -12,16 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Core Deepslate connection and model options.
 import type { JsonValue } from "@bufbuild/protobuf";
 
 import { logger } from "./log.js";
 
 /**
- * Server-side experiments to enable for a session.
+ * Server-side experiments to enable for a session, by name.
  *
- * Experiments carry **zero stability guarantees**: they may change or disappear
- * without a version bump.
+ * Experiments may change or disappear without a version bump.
  */
 export type Experiments = Record<string, JsonValue | undefined>;
 
@@ -32,8 +30,11 @@ export enum TriggerMode {
   IMMEDIATE = "immediate",
 }
 
-/** ElevenLabs API endpoint region.
- *  See https://elevenlabs.io/docs/overview/administration/data-residency */
+/**
+ * An ElevenLabs API region.
+ *
+ * See https://elevenlabs.io/docs/overview/administration/data-residency
+ */
 export enum ElevenLabsLocation {
   US = "US",
   EU = "EU",
@@ -63,29 +64,28 @@ export type DeepslateModelId =
   | (typeof DeepslateModel)[keyof typeof DeepslateModel]
   | (string & {});
 
-/** Core Deepslate connection and model options (as provided by the caller). */
 export interface DeepslateOptions {
   vendorId: string;
   organizationId: string;
   apiKey: string;
   model?: DeepslateModelId;
-  /** Base URL for the Deepslate API. Default: https://app.deepslate.eu */
+  /** The Deepslate API URL. Defaults to https://app.deepslate.eu. */
   baseUrl?: string;
-  /** System prompt dictating model behavior. */
   systemPrompt?: string;
   /** Sampling temperature (0.0 to 2.0). */
   temperature?: number;
-  /** Optional direct WebSocket URL (bypasses standard auth URL construction). */
+  /**
+   * A WebSocket URL to connect to as-is, in place of the one built from the
+   * other options. `model` is ignored when it is set.
+   */
   wsUrl?: string;
-  /** Maximum number of reconnection attempts before giving up. */
   maxRetries?: number;
-  /** Timeout in seconds for generate_reply (0 = no timeout). */
+  /** The `generateReply` timeout in seconds, or 0 for none. */
   generateReplyTimeout?: number;
-  /** Server-side experiments to enable. See {@link Experiments}. */
   experiments?: Experiments;
 }
 
-/** Fully-populated options with all defaults applied. */
+/** {@link DeepslateOptions} with defaults applied. */
 export interface ResolvedDeepslateOptions {
   vendorId: string;
   organizationId: string;
@@ -109,15 +109,10 @@ export const DEEPSLATE_DEFAULTS = {
   generateReplyTimeout: 30.0,
 } as const;
 
-/** Trim a model id and map ""/null to unset. */
 function normalizeModel(model: string | undefined): string | undefined {
   return String(model ?? "").trim() || undefined;
 }
 
-/**
- * Resolve the effective model. `wsUrl` already names the endpoint, so a model
- * passed alongside it is dropped (with a warning).
- */
 function resolveModel(opts: DeepslateOptions): string | undefined {
   const model = normalizeModel(opts.model);
   if (opts.wsUrl && model) {
@@ -127,7 +122,7 @@ function resolveModel(opts: DeepslateOptions): string | undefined {
   return model;
 }
 
-/** Apply defaults to a partially-specified options object. */
+/** Applies defaults to unset options and drops `model` when `wsUrl` is set. */
 export function resolveOptions(opts: DeepslateOptions): ResolvedDeepslateOptions {
   return {
     vendorId: opts.vendorId,
@@ -146,9 +141,13 @@ export function resolveOptions(opts: DeepslateOptions): ResolvedDeepslateOptions
 }
 
 /**
- * Build options from explicit values, falling back to DEEPSLATE_* env vars
- * (`DEEPSLATE_VENDOR_ID`, `DEEPSLATE_ORGANIZATION_ID`, `DEEPSLATE_API_KEY`,
- * and `DEEPSLATE_MODEL` for `model`).
+ * Builds options from `overrides`, falling back to environment variables.
+ *
+ * `vendorId`, `organizationId`, `apiKey` and `model` fall back to
+ * `DEEPSLATE_VENDOR_ID`, `DEEPSLATE_ORGANIZATION_ID`, `DEEPSLATE_API_KEY` and
+ * `DEEPSLATE_MODEL`. `DEEPSLATE_MODEL` is ignored when `wsUrl` is set.
+ *
+ * Throws if the vendor ID, organization ID or API key is missing.
  */
 export function optionsFromEnv(
   overrides: Partial<DeepslateOptions> = {},
@@ -178,7 +177,7 @@ export function optionsFromEnv(
   return resolveOptions({ ...overrides, vendorId, organizationId, apiKey, model });
 }
 
-/** Voice Activity Detection configuration handled server-side by Deepslate. */
+/** Settings for the voice activity detection that Deepslate runs on the server. */
 export interface VadConfig {
   confidenceThreshold?: number;
   minVolume?: number;
@@ -195,7 +194,6 @@ export const VAD_DEFAULTS = {
   backbufferDurationMs: 1000,
 } as const;
 
-/** ElevenLabs voice settings for fine-grained TTS control. */
 export interface ElevenLabsVoiceSettings {
   stability?: number;
   similarityBoost?: number;
@@ -204,7 +202,7 @@ export interface ElevenLabsVoiceSettings {
   speed?: number;
 }
 
-/** ElevenLabs TTS configuration for Deepslate-hosted TTS. */
+/** TTS that Deepslate synthesizes through ElevenLabs with the given API key. */
 export interface ElevenLabsTtsConfig {
   provider: "eleven_labs";
   apiKey: string;
@@ -223,7 +221,12 @@ export interface HostedTtsConfig {
 
 export type TtsConfig = ElevenLabsTtsConfig | HostedTtsConfig;
 
-/** Build an ElevenLabs TTS config from explicit values or ELEVENLABS_* env vars. */
+/**
+ * Builds an ElevenLabs TTS config from `overrides`, falling back to
+ * `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` and `ELEVENLABS_MODEL_ID`.
+ *
+ * Throws if the API key or voice ID is missing.
+ */
 export function elevenLabsConfigFromEnv(
   overrides: Partial<Omit<ElevenLabsTtsConfig, "provider">> = {},
 ): ElevenLabsTtsConfig {

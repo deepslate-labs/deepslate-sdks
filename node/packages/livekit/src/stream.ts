@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A push-driven ReadableStream for enqueuing items imperatively. The
-// @livekit/agents realtime API hands generations to the framework as web
-// ReadableStreams; this lets us feed them from the core session's event
-// callbacks.
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 
 export interface Pushable<T> {

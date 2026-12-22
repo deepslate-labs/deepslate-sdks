@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Logs through LiveKit's own logger (from @livekit/agents) and routes
-// @deepslate-labs/core's logs through it too, rather than writing to stdout directly.
 import { format } from "node:util";
 
 import { log, loggerOptions } from "@livekit/agents";
@@ -22,8 +20,7 @@ import { setLogger, type Logger } from "@deepslate-labs/core";
 type Level = "debug" | "info" | "warn" | "error";
 
 function emit(level: Level, args: unknown[]): void {
-  // LiveKit's logger only exists once the framework has run initializeLogger()
-  // (cli.runApp does this on startup); stay silent until then.
+  // log() throws until @livekit/agents has run initializeLogger()
   if (loggerOptions() === undefined) return;
   log()[level](format(...args));
 }

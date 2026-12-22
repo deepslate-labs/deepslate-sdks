@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/** Logging sink for the SDK. Methods mirror `console`. */
+/** A logging sink with the methods of `console`. */
 export interface Logger {
   debug(...args: unknown[]): void;
   info(...args: unknown[]): void;
@@ -24,7 +24,7 @@ const noop = (): void => {};
 
 const SILENT_LOGGER: Logger = { debug: noop, info: noop, warn: noop, error: noop };
 
-/** Console logger. Opt in with `setLogger(consoleLogger)`. */
+/** A logger that writes to the console with a `[deepslate.core]` prefix. */
 export const consoleLogger: Logger = {
   debug: (...args) => console.debug("[deepslate.core]", ...args),
   info: (...args) => console.info("[deepslate.core]", ...args),
@@ -35,8 +35,9 @@ export const consoleLogger: Logger = {
 let active: Logger = SILENT_LOGGER;
 
 /**
- * Install a logger for the SDK. The SDK is silent by default; pass
- * `undefined`/`null` to reset back to silent.
+ * Sets the logger the SDK writes to.
+ *
+ * The SDK is silent by default, and passing `null` or `undefined` makes it silent again.
  */
 export function setLogger(custom?: Logger | null): void {
   active = custom ?? SILENT_LOGGER;

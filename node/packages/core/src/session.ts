@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Manages a single logical Deepslate realtime connection. Server events are
-// delivered through a typed EventEmitter (see events.ts). Messages sent before
-// the session is ready are buffered and flushed on SessionReady.
 import {
   create,
   fromBinary,
@@ -67,6 +64,24 @@ function rawDataToUint8(data: WebSocket.RawData): Uint8Array {
   return new Uint8Array(data as ArrayBuffer);
 }
 
+// The initialize request carries the current prompt, tools and audio format, and buffered audio is stale by then
+function supersededByInit(msg: ServiceBoundMessage): boolean {
+  switch (msg.payload.case) {
+    case "reconfigureSessionRequest":
+    case "updateToolDefinitionsRequest":
+      return true;
+    case "userInput":
+      return msg.payload.value.input.case === "audioData";
+    default:
+      return false;
+  }
+}
+
+/**
+ * A Deepslate realtime session that reconnects on failure.
+ *
+ * Input sent before the server is ready is buffered and sent once it is.
+ */
 export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> {
   private ownsClient = false;
   private currentTools: FunctionTool[] = [];
@@ -83,7 +98,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   private packetIdCounter = 0;
   private pendingBeforeInit: ServiceBoundMessage[] = [];
   private pendingQueryIds: string[] = [];
-  private everInitialized = false;
 
   private mainPromise: Promise<void> | undefined;
 
@@ -101,7 +115,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     this.fire("socketError", err);
   };
 
-  /** Create a session together with its own BaseDeepslateClient. */
+  /** Creates a session with a client of its own. */
   static create(
     options: DeepslateOptions,
     opts: DeepslateSessionCreateOptions = {},
@@ -133,7 +147,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     return this.channelsValue;
   }
 
-  /** Spawn the background loop that drives client.runWithRetry(). Idempotent. */
+  /** Starts connecting in the background. Calling it again while running does nothing. */
   start(): void {
     if (this.mainPromise) return;
     this.shouldStop = false;
@@ -144,7 +158,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     });
   }
 
-  /** Stop the session and (if owned) close the client. */
+  /** Stops the session and closes the client if the session created it. */
   async close(): Promise<void> {
     this.shouldStop = true;
     this.closing = true;
@@ -155,16 +169,12 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     if (this.mainPromise) {
       try {
         await this.mainPromise;
-      } catch {
-        // run loop errors are surfaced via the fatalError event
-      }
+      } catch {}
     }
     this.mainPromise = undefined;
     if (this.ownsClient) await this.client.aclose();
     this.client.off("socketError", this.onSocketError);
   }
-
-  // ---- public send API ----
 
   async sendAudio(
     pcm: Uint8Array,
@@ -223,7 +233,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     return packetId;
   }
 
-  /** Explicitly initialize the session without sending audio (text-only flows). */
+  /** Initializes the session without sending audio, if connected. */
   async initialize(sampleRate = 24000, channels = 1): Promise<void> {
     this.ensureInitialized(sampleRate, channels);
   }
@@ -238,6 +248,8 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   }
 
   async sendToolResponse(callId: string, result: unknown): Promise<void> {
+    // The server rejects a response to a call from a previous connection
+    if (!this.sessionInitializedFlag) return;
     const resultStr =
       typeof result === "string" ? result : JSON.stringify(result);
     this.enqueueOrBuffer({
@@ -245,10 +257,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     });
   }
 
-  /**
-   * Persist tool definitions and sync them to the server. Passing an empty
-   * array is valid and clears all server-side tools.
-   */
+  /** Replaces the tools the model may call. An empty array removes all tools. */
   async updateTools(tools: FunctionTool[]): Promise<void> {
     this.currentTools = tools;
     const msg = this.buildUpdateToolsMessage(tools);
@@ -323,6 +332,8 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
   }
 
   async reportPlaybackPosition(bytesPlayed: number): Promise<void> {
+    // Positions restart on a new connection, so an old report could cut a new turn
+    if (!this.sessionInitializedFlag) return;
     this.enqueueOrBuffer({
       payload: {
         case: "playbackPositionReport",
@@ -331,27 +342,27 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     });
   }
 
-  // ---- internals ----
-
   private nextPacketId(): number {
     this.packetIdCounter += 1;
     return this.packetIdCounter;
   }
 
-  private resetState(): void {
+  private endConnection(): void {
+    const wasReady = this.sessionInitializedFlag;
     this.ws = null;
     this.sessionInitializedFlag = false;
     this.initRequestSent = false;
-    this.packetIdCounter = 0;
-    if (this.everInitialized) {
-      this.sampleRateValue = null;
-      this.channelsValue = null;
-      this.pendingBeforeInit = this.pendingBeforeInit.filter(
-        (m) => m.payload.case !== "userInput",
-      );
-    }
     this.closing = false;
+    if (!wasReady) return;
+
+    this.packetIdCounter = 0;
+    this.sampleRateValue = null;
+    this.channelsValue = null;
+    this.pendingBeforeInit = [];
+    this.pendingQueryIds = [];
+    this.fire("disconnected");
   }
+
 
   private ensureInitialized(sampleRate: number, channels: number): void {
     if (this.sessionInitializedFlag || this.initRequestSent || this.ws === null) {
@@ -414,7 +425,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
     const toolDefinitions = tools.map((tool) => ({
       name: tool.function.name ?? "",
       description: tool.function.description ?? "",
-      // proto Struct field is typed as JsonObject in protobuf-es.
       parameters: (tool.function.parameters ?? {}) as JsonObject,
     }));
     return create(ServiceBoundMessageSchema, {
@@ -444,8 +454,9 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
 
   private runWs(ws: WebSocket): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.resetState();
       this.ws = ws;
+      const hadInput = this.pendingBeforeInit.length > 0;
+      this.pendingBeforeInit = this.pendingBeforeInit.filter((m) => !supersededByInit(m));
       let settled = false;
       logger.info(
         `DeepslateSession: connected to Deepslate Realtime API (${this.client.userAgent})`,
@@ -453,7 +464,7 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
 
       if (this.initSampleRate !== null && this.initChannels !== null) {
         this.ensureInitialized(this.initSampleRate, this.initChannels);
-      } else if (this.pendingBeforeInit.length > 0) {
+      } else if (hadInput) {
         this.ensureInitialized(this.sampleRateValue ?? 24000, this.channelsValue ?? 1);
       }
 
@@ -486,16 +497,20 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
         logger.error(
           `DeepslateSession: WebSocket closed unexpectedly: code=${code}, reason=${reasonStr}`,
         );
-        settle(() =>
+        settle(() => {
+          this.endConnection();
           reject(
             new RetriableError(
               `WebSocket closed unexpectedly: code=${code}, reason=${reasonStr}`,
             ),
-          ),
-        );
+          );
+        });
       };
       const onError = (err: Error) => {
-        settle(() => reject(new RetriableError(err.message)));
+        settle(() => {
+          this.endConnection();
+          reject(new RetriableError(err.message));
+        });
       };
 
       ws.on("message", onMessage);
@@ -511,7 +526,6 @@ export class DeepslateSession extends TypedEventEmitter<DeepslateSessionEvents> 
         for (const pending of this.pendingBeforeInit) this.send(pending);
         this.pendingBeforeInit = [];
         this.sessionInitializedFlag = true;
-        this.everInitialized = true;
         this.fire("sessionInitialized");
         break;
       }

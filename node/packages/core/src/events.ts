@@ -12,60 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Typed EventEmitter for Deepslate session events.
 import { EventEmitter } from "node:events";
 
 import type { ChatMessage } from "./types.js";
 
-// Declared as a `type` (not an interface) so it satisfies the
-// `Record<string, (...args) => void>` constraint of TypedEventEmitter:
-// type literals get an implicit index signature, interfaces do not.
 export type DeepslateSessionEvents = {
-  /** A fragment of model text streamed as tokens arrive. */
   textFragment: (text: string, turnId: number | null) => void;
-  /** A chunk of model TTS audio (PCM), with optional alignment transcript. */
+  /** Model audio as signed 16-bit PCM. */
   audioChunk: (
     pcm: Uint8Array,
     sampleRate: number,
     channels: number,
     transcript: string | null,
   ) => void;
-  /** The model requested a tool call. */
   toolCall: (callId: string, name: string, params: Record<string, unknown>) => void;
-  /** A server-side error notification (connection stays as-is). */
+  /** A server error notification. The server closes the connection after it. */
   error: (category: string, message: string, traceId: string | null) => void;
-  /** The model began its response. */
   responseBegin: () => void;
-  /** The model finished its response. */
   responseEnd: () => void;
-  /** A user audio turn was transcribed. */
   userTranscription: (
     text: string,
     language: string | null,
     turnId: number,
   ) => void;
-  /** The playback buffer should be cleared (user started speaking). */
+  /** A request to drop queued playback audio, sent when the user starts speaking. */
   playbackBufferClear: () => void;
-  /** An exported chat history arrived. */
+  /** The chat history requested by `exportChatHistory`. */
   chatHistory: (messages: ChatMessage[]) => void;
-  /** A side-channel conversation query completed. */
+  /** The reply to a `sendConversationQuery` call. */
   conversationQueryResult: (queryId: string, text: string) => void;
-  /** The session is initialized and ready (server sent SessionReady). */
+  /** A ready session lost its connection. Its pending queries are dropped, and new input is buffered until the session is ready again. */
+  disconnected: () => void;
+  /** The server accepted the session, and buffered input has been sent. */
   sessionInitialized: () => void;
-  /** Reconnection exhausted or an unexpected error ended the session. */
+  /** The error that ended the session. */
   fatalError: (err: Error) => void;
-  /**
-   * A background WebSocket error occurred (e.g. a late teardown failure).
-   * For logging/observability only. Connection and session errors that
-   * affect the run loop are surfaced via `error` and `fatalError`.
-   */
+  /** A WebSocket error that no connection attempt handles, such as one after a rejected handshake. */
   socketError: (err: Error) => void;
 };
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 type EventMap = Record<string, (...args: any[]) => void>;
 
-/** A minimal strongly-typed wrapper over Node's EventEmitter. */
+/** A Node EventEmitter whose event names and listener signatures come from `TEvents`. */
 export class TypedEventEmitter<TEvents extends EventMap> extends EventEmitter {
   override on<K extends keyof TEvents & string>(
     event: K,

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// WebSocket connectivity with exponential-backoff reconnection.
 import type { ClientRequest, IncomingMessage } from "node:http";
 
 import WebSocket from "ws";
@@ -22,10 +21,7 @@ import { logger } from "./log.js";
 import type { ResolvedDeepslateOptions } from "./options.js";
 import { buildWsUrl } from "./utils.js";
 
-/**
- * Marks an error as retriable. Connection failures and unexpected socket
- * closes are retriable; anything else is treated as fatal and ends the session.
- */
+/** A connection failure that the session retries until `maxRetries` is exhausted. */
 export class RetriableError extends Error {
   constructor(message: string) {
     super(message);
@@ -34,11 +30,10 @@ export class RetriableError extends Error {
 }
 
 /**
- * The organization's concurrent-session limit is reached.
+ * The error for a handshake that Deepslate rejected with HTTP 429 because all
+ * of the organization's concurrent sessions are in use.
  *
- * Deepslate answered the WebSocket handshake with HTTP 429 because all
- * concurrent sessions for the organization are in use. A new session can
- * start once one of them ends.
+ * A new session can start once one of them ends.
  */
 export class ConcurrencyLimitError extends RetriableError {
   readonly status = 429;
@@ -53,10 +48,11 @@ export class ConcurrencyLimitError extends RetriableError {
 }
 
 /**
- * The Deepslate server permanently rejected the WebSocket handshake.
+ * The error for a handshake that Deepslate rejected with a 4xx status other
+ * than 408 or 429.
  *
- * Raised for 4xx responses other than 408/429 (e.g. bad credentials, an
- * unknown vendor/organization, or a model the organization cannot use).
+ * Causes include bad credentials, an unknown vendor or organization, and a
+ * model the organization cannot use.
  */
 export class HandshakeRejectedError extends Error {
   constructor(
@@ -83,47 +79,29 @@ function handshakeRejectedMessage(status: number, model?: string): string {
   return `${prefix}.`;
 }
 
-/** 4xx statuses that are transient and still worth retrying. */
 const RETRIABLE_4XX = new Set([408, 429]);
 
 export interface RunWithRetryHandlers {
-  /** Checked before every attempt; return false to stop the loop. */
+  /** Stops the retry loop once it returns false. */
   shouldContinue: () => boolean;
   /**
-   * Called once when retries are exhausted, the handshake is rejected
-   * (HandshakeRejectedError), or an unexpected error occurs.
+   * Receives the error that ends the loop: a rejected handshake, an error that
+   * is not retriable, or the last error once retries are exhausted.
    */
   onFatalError: (err: Error) => void | Promise<void>;
 }
 
 export type BaseDeepslateClientEvents = {
-  /**
-   * Emitted when a raw WebSocket error occurs outside the standard request lifecycle.
-   *
-   * Because connection and session errors are handled via the 'runWithRetry' promise loop,
-   * this event safely catches orphaned errors (e.g., a socket emitting an error after
-   * a rejected handshake) to prevent unhandled process exceptions.
-   */
+  /** A WebSocket error that no connection attempt handles, such as one after a rejected handshake. */
   socketError: (err: Error) => void;
 };
 
-/** Max time to wait for the WebSocket handshake before aborting the attempt. */
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
-/**
- * Manages WebSocket connectivity to the Deepslate Realtime API: URL
- * construction, auth headers, and exponential-backoff reconnection. Used by
- * DeepslateSession via composition so all transport logic lives in one place.
- *
- * A client backs a single session run loop. Call `requestShutdown()` to make an
- * in-flight `connect()` / backoff `sleep()` return promptly during shutdown.
- */
+/** A WebSocket connection to the Deepslate Realtime API that reconnects with exponential backoff. */
 export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEvents> {
-  /** Socket created by connect() that hasn't opened yet (still CONNECTING). */
   private pendingWs: WebSocket | null = null;
-  /** Set once shutdown has been requested; unblocks connect()/sleep(). */
   private aborted = false;
-  /** Callbacks that wake any in-flight backoff sleep on shutdown. */
   private readonly abortListeners = new Set<() => void>();
 
   constructor(
@@ -133,25 +111,19 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
     super();
   }
 
-  /**
-   * Request shutdown: abort an in-flight CONNECTING handshake and wake any
-   * pending backoff sleep so `runWithRetry()` can exit promptly.
-   */
+  /** Aborts a pending handshake and backoff sleep so the retry loop exits. */
   requestShutdown(): void {
     this.aborted = true;
     if (this.pendingWs) {
       try {
         this.pendingWs.terminate();
-      } catch {
-        // best effort
-      }
+      } catch {}
       this.pendingWs = null;
     }
     for (const wake of this.abortListeners) wake();
     this.abortListeners.clear();
   }
 
-  /** Sleep that resolves early when shutdown is requested. */
   private abortableSleep(ms: number): Promise<void> {
     return new Promise((resolve) => {
       if (this.aborted) {
@@ -187,11 +159,13 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
   }
 
   /**
-   * Open a WebSocket connection and resolve once it is OPEN.
+   * Opens a WebSocket connection and resolves once it is open.
    *
-   * Rejects with HandshakeRejectedError when the server answers the handshake
-   * with a non-retriable 4xx status, with ConcurrencyLimitError on HTTP 429,
-   * and with RetriableError otherwise.
+   * The promise rejects with:
+   *
+   * - ConcurrencyLimitError on HTTP 429.
+   * - HandshakeRejectedError on any other 4xx status except 408.
+   * - RetriableError on every other failure, including a requested shutdown.
    */
   connect(): Promise<WebSocket> {
     const url = this.buildWsUrl();
@@ -221,8 +195,6 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
         this.pendingWs = null;
         ws.off("open", onOpen);
         ws.off("unexpected-response", onUnexpectedResponse);
-        // Connection-time failures (incl. handshake timeout and shutdown abort)
-        // are retriable; runWithRetry() decides whether to stop.
         reject(new RetriableError(err.message));
       };
       const onUnexpectedResponse = (req: ClientRequest, res: IncomingMessage) => {
@@ -248,13 +220,16 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
   }
 
   /**
-   * Connect and run `runSession` with exponential-backoff retries.
+   * Connects and runs `runSession` on each open socket until `shouldContinue`
+   * returns false or shutdown is requested.
    *
-   * `runSession` receives the open socket and should return a promise that
-   * settles when the connection ends — resolve on a clean/intentional close,
-   * reject with a RetriableError on an unexpected close so the loop reconnects.
-   * Any non-retriable rejection (or exhausting maxRetries) calls onFatalError
-   * and exits.
+   * The promise returned by `runSession` settles when the connection ends:
+   *
+   * - If it resolves, the retry count resets and the loop reconnects.
+   * - If it or the connection attempt fails with a RetriableError, the loop
+   *   reconnects after an exponential backoff.
+   * - Otherwise, or once `maxRetries` retries have failed, `onFatalError`
+   *   receives the error and the loop ends.
    */
   async runWithRetry(
     runSession: (ws: WebSocket) => Promise<void>,
@@ -268,11 +243,10 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
       try {
         const ws = await this.connect();
         await runSession(ws);
-        numRetries = 0; // reset on clean exit
+        numRetries = 0;
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
 
-        // Shutdown requested while connecting/running — exit without retrying.
         if (this.aborted || !shouldContinue()) return;
 
         if (error instanceof HandshakeRejectedError) {
@@ -304,7 +278,6 @@ export class BaseDeepslateClient extends TypedEventEmitter<BaseDeepslateClientEv
     }
   }
 
-  /** No shared resources to release; ensure shutdown is signalled. */
   async aclose(): Promise<void> {
     this.requestShutdown();
   }

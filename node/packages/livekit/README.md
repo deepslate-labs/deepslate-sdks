@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Documentation](https://img.shields.io/badge/docs-deepslate.eu-green)](https://docs.deepslate.eu/)
-[![Node](https://img.shields.io/badge/node-18+-blue.svg)](https://nodejs.org/)
+[![Node](https://img.shields.io/badge/node-22+-blue.svg)](https://nodejs.org/)
 
 LiveKit Agents plugin for [Deepslate's](https://deepslate.eu/) realtime voice AI API (TypeScript).
 
@@ -31,12 +31,12 @@ npm install @deepslate-labs/livekit
 
 ### Requirements
 
-- Node.js 18 or higher
+- Node.js 22 or higher
 
 ### Peer dependencies
 
-- `@livekit/agents` `^1.7.1` — LiveKit Agents framework (Node)
-- `@livekit/rtc-node` `^0.13.34` — LiveKit realtime audio frames
+- `@livekit/agents` `^1.12.1` — LiveKit Agents framework (Node)
+- `@livekit/rtc-node` `^1.2.4` — LiveKit realtime audio frames
 
 ```bash
 npm install @livekit/agents @livekit/rtc-node

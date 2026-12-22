@@ -22,11 +22,10 @@ export interface UserAgentProduct {
 }
 
 /**
- * Build an RFC 7231-style User-Agent for Deepslate realtime connections.
+ * Builds the User-Agent header for Deepslate realtime connections.
  *
- * Versions are compiled-in constants (see `version.ts`). Callers pass the
- * value their own package exports rather than having this module discover it
- * at runtime.
+ * Without `opts` the header names the core package and the Node runtime. With
+ * `opts` it names `product` first and lists core and `framework` in its comment.
  */
 export function buildUserAgent(opts?: {
   product: UserAgentProduct;
