@@ -78,4 +78,5 @@ export interface ChatMessage {
   deliveryStatus: string;
   ephemeral: boolean;
   content: ContentBlock[];
+  turnId: number | null;
 }

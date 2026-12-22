@@ -175,7 +175,7 @@ session.on("sessionInitialized", () => {
 
 session.on("textFragment", (text) => process.stdout.write(text));
 
-session.on("audioChunk", (pcm, sampleRate, channels, transcript) => {
+session.on("audioChunk", (pcm, sampleRate, channels) => {
   // Forward PCM audio to your output device / transport
 });
 
@@ -279,20 +279,19 @@ and closes it when `close()` is called.
 
 Subscribe with `session.on(event, listener)`. Event payloads are strongly typed via `DeepslateSessionEvents`.
 
-| Event | Listener signature | Emitted when                                                      |
-|---|---|-------------------------------------------------------------------|
-| `sessionInitialized` | `()` | Session is fully initialized and ready to accept messages         |
+| Event | Listener signature | Emitted when |
+|---|---|---|
+| `disconnected` | `()` | A ready session lost its connection. Its pending queries are dropped, and new input is buffered until the session is ready again |
+| `sessionInitialized` | `()` | Session is fully initialized and ready to accept messages |
 | `textFragment` | `(text: string, turnId: number \| null)` | Model streams a text token (faster than realtime, see note below) |
-| `audioChunk` | `(pcm: Uint8Array, sampleRate: number, channels: number, transcript: string \| null)` | Model streams a TTS audio chunk                                   |
-| `toolCall` | `(callId: string, name: string, params: Record<string, unknown>)` | Model requests a tool invocation                                  |
-| `responseBegin` | `()` | Model response starts                                             |
-| `responseEnd` | `()` | Model response ends                                               |
-
-> **`textFragment` is not a transcript of what was heard.** Fragments arrive
-> faster than realtime, ahead of TTS synthesis, so they carry the model's
-> *intended* output. When a turn is interrupted, the server has already sent
-> text that never reached the speaker. Do not use it as a record of what the caller actually heard, and
-> never sync it straight into a conversation history.
+| `audioChunk` | `(pcm: Uint8Array, sampleRate: number, channels: number, turnId: number \| null)` | Model streams a TTS audio chunk |
+| `toolCall` | `(callId: string, name: string, params: Record<string, unknown>, turnId: number \| null)` | Model requests a tool invocation |
+| `responseBegin` | `(turnId: number)` | Model response starts |
+| `responseEnd` | `(turnId: number)` | Model response ends |
+| `modelSpeechProgress` | `(turnId: number, text: string, audioBytesPlayed: number, exact: boolean)` | More of a turn has been played. `text` is the audible part |
+| `inferenceComplete` | `(turnId: number)` | Model finished generating a turn's text. Its audio may still be synthesized |
+| `turnSnapshot` | `(message: ChatMessage, isFinal: boolean)` | Server's current view of a turn's content |
+| `vadStateEvent` | `(fromState: string, toState: string)` | Server's voice activity detection changes state, such as `SPEECH_STARTING` to `SPEECH` |
 | `userTranscription` | `(text: string, language: string \| null, turnId: number)` | User speech transcription arrives |
 | `playbackBufferClear` | `()` | Server cleared its audio playback buffer |
 | `chatHistory` | `(messages: ChatMessage[])` | Chat history export received |
@@ -300,6 +299,12 @@ Subscribe with `session.on(event, listener)`. Event payloads are strongly typed 
 | `error` | `(category: string, message: string, traceId: string \| null)` | Server sent an error notification. The server closes the connection after it |
 | `fatalError` | `(err: Error)` | All reconnect retries exhausted, or the handshake was rejected (`HandshakeRejectedError`) |
 | `socketError` | `(err: Error)` | Background WebSocket error (logging/observability only; does not affect the run loop) |
+
+> **`textFragment` is not a transcript of what was heard.** Fragments arrive
+> faster than realtime, ahead of TTS synthesis, so they carry the model's
+> *intended* output. When a turn is interrupted, the server has already sent
+> text that never reached the speaker. Do not use it as a record of what the caller actually heard, and
+> never sync it straight into a conversation history. Use `modelSpeechProgress` for what was played.
 
 ### `DeepslateOptions`
 

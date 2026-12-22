@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { DeepslateSession } from "../src/index.js";
+import { ChatDeliveryStatus, ChatMessageRole, VadState } from "@deepslate-labs/proto";
+
+import { DeepslateSession, type ChatMessage } from "../src/index.js";
 import { FakeServer, until, type Connection } from "./fake-server.js";
 
 let server: FakeServer;
@@ -141,6 +143,106 @@ test("tool responses and playback reports are dropped during a reconnect", async
     conn.payloads("userInput").map((i) => i.input.value?.data),
     ["Hello"],
   );
+});
+
+async function readySession() {
+  const session = newSession();
+  await session.sendText("Hi");
+  const conn = await connect(session);
+  return { session, conn };
+}
+
+test("turn events carry their turn ids", async () => {
+  const { session, conn } = await readySession();
+  const seen: unknown[][] = [];
+  session.on("responseBegin", (turnId) => seen.push(["begin", turnId]));
+  session.on("audioChunk", (_pcm, _rate, _channels, turnId) => seen.push(["audio", turnId]));
+  session.on("toolCall", (callId, _name, _params, turnId) => seen.push(["tool", callId, turnId]));
+  session.on("inferenceComplete", (turnId) => seen.push(["complete", turnId]));
+  session.on("responseEnd", (turnId) => seen.push(["end", turnId]));
+
+  conn.push({ payload: { case: "responseBegin", value: { turnId: 5 } } });
+  conn.push({
+    payload: { case: "modelAudioChunk", value: { audio: { data: new Uint8Array(4) }, turnId: 5 } },
+  });
+  conn.push({
+    payload: { case: "toolCallRequest", value: { id: "call_1", name: "lookup", parameters: {}, turnId: 5 } },
+  });
+  conn.push({ payload: { case: "inferenceComplete", value: { turnId: 5 } } });
+  conn.push({ payload: { case: "responseEnd", value: { turnId: 5 } } });
+  await until(() => seen.length === 5);
+  await session.close();
+
+  assert.deepEqual(seen, [
+    ["begin", 5],
+    ["audio", 5],
+    ["tool", "call_1", 5],
+    ["complete", 5],
+    ["end", 5],
+  ]);
+});
+
+test("speech progress reports the audible text and the bytes played", async () => {
+  const { session, conn } = await readySession();
+  const seen: unknown[][] = [];
+  session.on("modelSpeechProgress", (...args) => seen.push(args));
+
+  conn.push({
+    payload: {
+      case: "modelSpeechProgress",
+      value: { turnId: 5, text: "Hello there", audioBytesPlayed: 48000n, exact: false },
+    },
+  });
+  await until(() => seen.length === 1);
+  await session.close();
+
+  assert.deepEqual(seen, [[5, "Hello there", 48000, false]]);
+});
+
+test("a turn snapshot carries the turn id and delivery status of its message", async () => {
+  const { session, conn } = await readySession();
+  const seen: [ChatMessage, boolean][] = [];
+  session.on("turnSnapshot", (message, isFinal) => seen.push([message, isFinal]));
+
+  conn.push({
+    payload: {
+      case: "turnSnapshot",
+      value: {
+        isFinal: true,
+        message: {
+          role: ChatMessageRole.ASSISTANT,
+          deliveryStatus: ChatDeliveryStatus.DELIVERY_INTERRUPTED,
+          turnId: 5,
+          content: [{ content: { case: "textContent", value: { text: "Hello" } } }],
+        },
+      },
+    },
+  });
+  await until(() => seen.length === 1);
+  await session.close();
+
+  const [message, isFinal] = seen[0];
+  assert.equal(isFinal, true);
+  assert.equal(message.turnId, 5);
+  assert.equal(message.deliveryStatus, "DELIVERY_INTERRUPTED");
+  assert.deepEqual(message.content.map((c) => c.type === "text" && c.text), ["Hello"]);
+});
+
+test("VAD transitions are reported by state name", async () => {
+  const { session, conn } = await readySession();
+  const seen: [string, string][] = [];
+  session.on("vadStateEvent", (from, to) => seen.push([from, to]));
+
+  conn.push({
+    payload: {
+      case: "vadStateEvent",
+      value: { fromState: VadState.SPEECH_STARTING, toState: VadState.SPEECH },
+    },
+  });
+  await until(() => seen.length === 1);
+  await session.close();
+
+  assert.deepEqual(seen, [["SPEECH_STARTING", "SPEECH"]]);
 });
 
 test("input sent after a ready connection drops reaches the next ready connection", async () => {

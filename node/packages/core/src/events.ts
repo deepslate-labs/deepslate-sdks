@@ -23,13 +23,31 @@ export type DeepslateSessionEvents = {
     pcm: Uint8Array,
     sampleRate: number,
     channels: number,
-    transcript: string | null,
+    turnId: number | null,
   ) => void;
-  toolCall: (callId: string, name: string, params: Record<string, unknown>) => void;
+  toolCall: (
+    callId: string,
+    name: string,
+    params: Record<string, unknown>,
+    turnId: number | null,
+  ) => void;
   /** A server error notification. The server closes the connection after it. */
   error: (category: string, message: string, traceId: string | null) => void;
-  responseBegin: () => void;
-  responseEnd: () => void;
+  responseBegin: (turnId: number) => void;
+  responseEnd: (turnId: number) => void;
+  /** The audible text of a turn and the bytes of its audio played so far. */
+  modelSpeechProgress: (
+    turnId: number,
+    text: string,
+    audioBytesPlayed: number,
+    exact: boolean,
+  ) => void;
+  /** The model has generated all of a turn's text. Its audio may still be synthesized. */
+  inferenceComplete: (turnId: number) => void;
+  /** The server's current view of a turn's content. */
+  turnSnapshot: (message: ChatMessage, isFinal: boolean) => void;
+  /** A transition of the server's voice activity detection, by state name such as `SPEECH`. */
+  vadStateEvent: (fromState: string, toState: string) => void;
   userTranscription: (
     text: string,
     language: string | null,
