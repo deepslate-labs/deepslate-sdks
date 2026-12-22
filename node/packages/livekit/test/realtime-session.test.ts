@@ -7,7 +7,12 @@ import { after, before, test } from "node:test";
 import { initializeLogger, llm } from "@livekit/agents";
 
 import { RealtimeModel, type RealtimeModelOptions } from "../src/index.js";
-import { FakeServer, until, type Connection } from "../../core/test/fake-server.js";
+import {
+  FakeServer,
+  SessionErrorCategory,
+  until,
+  type Connection,
+} from "../../core/test/fake-server.js";
 
 initializeLogger({ pretty: false, level: "fatal" });
 
@@ -132,4 +137,22 @@ test("a conversation query fails with RealtimeError when the session reconnects"
 
   await assert.rejects(query, llm.RealtimeError);
   await session.close();
+});
+
+test("only a configuration error from the server is unrecoverable", async () => {
+  const { session, conn } = await startSession(newModel());
+  const recoverable: Record<string, boolean> = {};
+  session.on("error", (ev: llm.RealtimeModelError) => {
+    recoverable[ev.error.message.includes("CONFIGURATION") ? "configuration" : "protocol"] = ev.recoverable;
+  });
+  session.generateReply().catch(() => {});
+  await until(() => conn.payloads("triggerInference").length === 1);
+
+  for (const category of [SessionErrorCategory.ERROR_PROTOCOL, SessionErrorCategory.ERROR_CONFIGURATION]) {
+    conn.push({ payload: { case: "error", value: { category, message: "test" } } });
+  }
+  await until(() => Object.keys(recoverable).length === 2);
+  await session.close();
+
+  assert.deepEqual(recoverable, { protocol: true, configuration: false });
 });

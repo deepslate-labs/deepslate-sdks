@@ -10,6 +10,8 @@ import {
 } from "@deepslate-labs/proto";
 import { WebSocketServer, type WebSocket } from "ws";
 
+export { SessionErrorCategory } from "@deepslate-labs/proto";
+
 type Payload = NonNullable<ServiceBoundMessage["payload"]["case"]>;
 type PayloadValue<K extends Payload> = Extract<
   ServiceBoundMessage["payload"],

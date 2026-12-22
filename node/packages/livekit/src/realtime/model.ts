@@ -427,7 +427,7 @@ export class DeepslateRealtimeSession extends llm.RealtimeSession {
       const suffix = traceId ? ` (trace_id=${traceId})` : "";
       this.emitError(
         new Error(`[Deepslate] ${category}: ${message}${suffix}`),
-        false,
+        category !== "ERROR_CONFIGURATION",
       );
     });
 

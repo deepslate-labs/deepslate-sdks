@@ -26,7 +26,7 @@ export type DeepslateSessionEvents = {
     transcript: string | null,
   ) => void;
   toolCall: (callId: string, name: string, params: Record<string, unknown>) => void;
-  /** A server error notification that leaves the connection open. */
+  /** A server error notification. The server closes the connection after it. */
   error: (category: string, message: string, traceId: string | null) => void;
   responseBegin: () => void;
   responseEnd: () => void;
