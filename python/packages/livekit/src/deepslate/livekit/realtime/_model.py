@@ -120,7 +120,6 @@ class RealtimeModel(llm.RealtimeModel):
         system_prompt: str = "You are a helpful assistant.",
         temperature: float = 0.3,
         generate_reply_timeout: float = 30.0,
-        usage_heartbeat_interval_s: float = 20.0,
         # VAD configuration
         vad_confidence_threshold: float | None = None,
         vad_min_volume: float | None = None,
@@ -146,8 +145,6 @@ class RealtimeModel(llm.RealtimeModel):
             system_prompt: System prompt for the model.
             temperature: Sampling temperature (0.0 to 2.0). Higher values produce more random output.
             generate_reply_timeout: Timeout in seconds for generate_reply and say (0 = no timeout).
-            usage_heartbeat_interval_s: Interval in seconds between connected-time
-                                        usage reports while a session is active.
             vad_config: Voice activity detection tuning.
             tts_config: TTS configuration. When provided, audio output is enabled.
                         Use ``ElevenLabsTtsConfig`` for ElevenLabs-hosted synthesis,
@@ -187,7 +184,6 @@ class RealtimeModel(llm.RealtimeModel):
         )
 
         self._tts_config = tts_config
-        self._usage_heartbeat_interval_s = usage_heartbeat_interval_s
 
         if ws_url:
             deepslate_vendor_id = vendor_id or ""
@@ -347,9 +343,7 @@ class DeepslateRealtimeSession(
         self._opts = realtime_model._opts
 
         self._session_start_time = time.monotonic()
-        self._last_usage_report_time = self._session_start_time
         self._connection_attempt_started_at = self._session_start_time
-        self._usage_heartbeat_task = asyncio.create_task(self._usage_heartbeat())
 
         self._audio_ch = utils.aio.Chan[rtc.AudioFrame]()
         self._audio_task = asyncio.create_task(self._audio_worker())
@@ -362,7 +356,7 @@ class DeepslateRealtimeSession(
         self._last_turn_id: int | None = None
         self._open_requests: deque[asyncio.Future[GenerationCreatedEvent]] = deque()
         self._pending_uninterruptable: bool = False
-        self._pending_user_text: str | None = None
+        self._pending_user_text: dict[str, str] = {}
 
         self._speech_starting_at: float | None = None
         self._user_turn_started_at: float | None = None
@@ -415,17 +409,27 @@ class DeepslateRealtimeSession(
         existing_ids = {item.id for item in self._chat_ctx.items}
         starting_history = not self._chat_ctx_synced
         self._chat_ctx_synced = True
+        if starting_history and any(item.type == "message" for item in chat_ctx.items):
+            logger.warning(
+                "Deepslate cannot load existing chat history, the session starts without it"
+            )
+
+        pending_user_text: dict[str, str] = {}
+        for item in chat_ctx.items:
+            if item.type != "message" or item.role != "user":
+                continue
+            is_new = item.id not in existing_ids and not starting_history
+            if (is_new or item.id in self._pending_user_text) and (text := item.text_content):
+                pending_user_text[item.id] = text
+        self._pending_user_text = pending_user_text
 
         for item in chat_ctx.items:
-            if item.id not in existing_ids:
-                if item.type == "message" and item.role == "user" and not starting_history:
-                    if text := item.text_content:
-                        self._pending_user_text = text
-                elif item.type == "function_call_output":
-                    if item.call_id not in self._outstanding_tool_calls:
-                        continue
-                    self._outstanding_tool_calls.remove(item.call_id)
-                    await self._session.send_tool_response(item.call_id, item.output)
+            if item.type != "function_call_output" or item.id in existing_ids:
+                continue
+            if item.call_id not in self._outstanding_tool_calls:
+                continue
+            self._outstanding_tool_calls.remove(item.call_id)
+            await self._session.send_tool_response(item.call_id, item.output)
 
         self._chat_ctx = chat_ctx.copy()
 
@@ -461,7 +465,7 @@ class DeepslateRealtimeSession(
         self._tools_dicts = tools_dicts
         self._tools = llm.ToolContext(tools)
         await self._sync_tool_choice()
-        logger.debug(f"updated tools: {[t['function']['name'] for t in tools_dicts]}")
+        logger.debug("updated tools", extra={"tools": [t["function"]["name"] for t in tools_dicts]})
 
     def update_options(self, *, tool_choice: NotGivenOr[ToolChoice | None] = NOT_GIVEN) -> None:
         """Apply a tool_choice constraint.
@@ -489,6 +493,8 @@ class DeepslateRealtimeSession(
         if isinstance(tc, dict):
             name = tc.get("function", {}).get("name")
             return [t for t in self._tools_dicts if t.get("function", {}).get("name") == name]
+        if tc == "required":
+            logger.warning("tool_choice 'required' is not supported by Deepslate, using 'auto'")
         return self._tools_dicts
 
     async def _sync_tool_choice(self) -> None:
@@ -501,15 +507,15 @@ class DeepslateRealtimeSession(
             self._audio_ch.send_nowait(frame)
 
     async def _audio_worker(self) -> None:
-        try:
-            async for frame in self._audio_ch:
+        async for frame in self._audio_ch:
+            try:
                 await self._session.send_audio(
                     frame.data.tobytes(),
                     frame.sample_rate,
                     frame.num_channels,
                 )
-        except Exception:
-            logger.error("Deepslate audio dispatcher worker failed", exc_info=True)
+            except Exception:
+                logger.error("failed to send audio to Deepslate", exc_info=True)
 
     def push_video(self, frame: rtc.VideoFrame) -> None:
         """Video input is not supported by Deepslate."""
@@ -602,19 +608,16 @@ class DeepslateRealtimeSession(
 
         async def submit() -> None:
             await self._session.initialize()
-            if self._pending_user_text:
+            pending = list(self._pending_user_text.values())
+            self._pending_user_text = {}
+            if pending:
+                for text in pending[:-1]:
+                    await self._session.send_text(text, trigger=TriggerMode.NO_TRIGGER)
                 if utils.is_given(instructions):
-                    await self._session.send_text(
-                        self._pending_user_text,
-                        trigger=TriggerMode.NO_TRIGGER,
-                    )
+                    await self._session.send_text(pending[-1], trigger=TriggerMode.NO_TRIGGER)
                     await self._session.trigger_inference(instructions=instructions)
                 else:
-                    await self._session.send_text(
-                        self._pending_user_text,
-                        trigger=TriggerMode.IMMEDIATE,
-                    )
-                self._pending_user_text = None
+                    await self._session.send_text(pending[-1], trigger=TriggerMode.IMMEDIATE)
             else:
                 await self._session.trigger_inference(
                     instructions=instructions if utils.is_given(instructions) else None
@@ -659,7 +662,7 @@ class DeepslateRealtimeSession(
 
     def clear_audio(self) -> None:
         """Audio buffer clearing is not yet supported by the Deepslate backend."""
-        logger.warning("clear_audio not yet supported by Deepslate backend")
+        logger.debug("clear_audio is not supported by Deepslate")
 
     def interrupt(self) -> None:
         """Interrupt all currently open generations."""
@@ -680,9 +683,6 @@ class DeepslateRealtimeSession(
     async def aclose(self) -> None:
         """Close the session."""
         self._outstanding_tool_calls.clear()
-        self._usage_heartbeat_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._usage_heartbeat_task
 
         tool_tasks = tuple(self._tool_tasks)
         for task in tool_tasks:
@@ -692,7 +692,7 @@ class DeepslateRealtimeSession(
 
         for gen in list(self._generations.values()):
             self._settle_generation(gen, cancelled=True)
-        self._fail_pending_queries("the session was closed")
+        self._fail_pending_requests("the session was closed")
 
         if not self._audio_ch.closed:
             self._audio_ch.close()
@@ -706,8 +706,8 @@ class DeepslateRealtimeSession(
 
     async def on_connecting(self) -> None:
         if self._was_ready:
-            # The server drops queries of the previous connection
-            self._fail_pending_queries("the session reconnected")
+            # The server drops requests of the previous connection
+            self._fail_pending_requests("the session reconnected")
         self._outstanding_tool_calls.clear()
         for gen in list(self._generations.values()):
             self._settle_generation(gen, cancelled=True)
@@ -779,10 +779,12 @@ class DeepslateRealtimeSession(
         previous_bytes_played = gen.last_audio_bytes_played
         if audio_bytes_played < previous_bytes_played:
             logger.warning(
-                "Deepslate: ModelSpeechProgress.audio_bytes_played went "
-                f"backward for turn_id={turn_id} "
-                f"({audio_bytes_played} < {previous_bytes_played}); our playback "
-                "reports have possibly de-synced"
+                "speech progress went backward, playback reports may be out of sync",
+                extra={
+                    "turn_id": turn_id,
+                    "audio_bytes_played": audio_bytes_played,
+                    "previous_audio_bytes_played": previous_bytes_played,
+                },
             )
 
         bytes_per_second = (gen.audio_sample_rate or 24000) * (gen.audio_channels or 1) * 2
@@ -841,13 +843,10 @@ class DeepslateRealtimeSession(
         reopened = gen is None
         if gen is None:
             logger.warning(
-                "Deepslate: tool call %s(%s) arrived after turn_id=%s had "
-                "already settled; running it on a reopened generation",
-                name,
-                call_id,
-                turn_id,
+                "tool call arrived after its turn settled, running it on a reopened generation",
+                extra={"function_name": name, "call_id": call_id, "turn_id": turn_id},
             )
-            gen = self._create_generation(turn_id)
+            gen = self._create_generation(turn_id, reopened=True)
 
         self._outstanding_tool_calls.add(call_id)
         gen.function_ch.send_nowait(
@@ -857,7 +856,7 @@ class DeepslateRealtimeSession(
                 arguments=json.dumps(params),
             )
         )
-        logger.debug(f"tool call request: {name}({call_id})")
+        logger.debug("tool call request", extra={"function_name": name, "call_id": call_id})
 
         if reopened:
             gen.response_ended = True
@@ -877,10 +876,13 @@ class DeepslateRealtimeSession(
         self._maybe_settle_after_playback(gen)
 
     async def on_user_transcription(self, text: str, language: str | None, turn_id: int) -> None:
+        item_id = utils.shortuuid("item_")
+        # The server already has the spoken turn, so update_chat_ctx must not send it again
+        self._chat_ctx.add_message(role="user", content=text, id=item_id)
         self.emit(
             "input_audio_transcription_completed",
             InputTranscriptionCompleted(
-                item_id=utils.shortuuid("item_"),
+                item_id=item_id,
                 transcript=text,
                 is_final=True,
                 turn_started_at=self._user_turn_started_at,
@@ -896,18 +898,29 @@ class DeepslateRealtimeSession(
         if fut is not None and not fut.done():
             fut.set_result(text)
         else:
-            logger.warning(f"received conversation_query_result for unknown query_id: '{query_id}'")
+            logger.warning(
+                "received a conversation query result for an unknown query",
+                extra={"query_id": query_id},
+            )
 
-    def _fail_pending_queries(self, reason: str) -> None:
+    def _fail_pending_requests(self, reason: str) -> None:
         for fut in self._pending_queries.values():
             if not fut.done():
                 fut.set_exception(llm.RealtimeError(f"conversation query failed: {reason}"))
         self._pending_queries.clear()
 
+        for request in self._open_requests:
+            if not request.done():
+                request.set_exception(llm.RealtimeError(f"request failed: {reason}"))
+        self._open_requests.clear()
+
     async def on_error(self, category: str, message: str, trace_id: str | None) -> None:
         trace_suffix = f" (trace_id={trace_id})" if trace_id else ""
         error_msg = f"[Deepslate] {category}: {message}{trace_suffix}"
-        logger.error(error_msg)
+        logger.error(
+            "server error",
+            extra={"category": category, "error_message": message, "trace_id": trace_id},
+        )
         self.emit(
             "error",
             llm.RealtimeModelError(
@@ -986,10 +999,14 @@ class DeepslateRealtimeSession(
             turn_id = self._last_turn_id if self._last_turn_id is not None else 0
         return self._generations.get(turn_id)
 
-    def _create_generation(self, turn_id: int) -> _ResponseGeneration:
-        request = self._open_requests.popleft() if self._open_requests else None
-        is_uninterruptable = self._pending_uninterruptable
-        self._pending_uninterruptable = False
+    def _create_generation(self, turn_id: int, *, reopened: bool = False) -> _ResponseGeneration:
+        # A late tool call is not the reply a waiting request expects
+        request = None
+        is_uninterruptable = False
+        if not reopened:
+            request = self._open_requests.popleft() if self._open_requests else None
+            is_uninterruptable = self._pending_uninterruptable
+            self._pending_uninterruptable = False
 
         response_id = utils.shortuuid("resp_")
         gen = _ResponseGeneration(
@@ -1086,7 +1103,9 @@ class DeepslateRealtimeSession(
                 if self._generations.get(gen.turn_id) is not gen:
                     return
                 if self._delivery_complete(gen):
-                    logger.debug(f"settling turn_id={gen.turn_id} after full playback")
+                    logger.debug(
+                        "settling turn after full playback", extra={"turn_id": gen.turn_id}
+                    )
                     self._settle_generation(gen)
                     return
                 if gen.audio_bytes > bytes_seen or gen.last_audio_bytes_played != played_before:
@@ -1094,27 +1113,32 @@ class DeepslateRealtimeSession(
 
                 if bool(gen.raw_text) and not self._text_fully_spoken(gen):
                     logger.warning(
-                        "Deepslate: settling turn_id=%s with an incomplete live "
-                        "transcript, speech progress stalled at %s/%s characters "
-                        "(%s/%s audio bytes reported played)",
-                        gen.turn_id,
-                        len(gen.spoken_text),
-                        len(gen.raw_text),
-                        gen.last_audio_bytes_played,
-                        gen.audio_bytes,
+                        "settling turn with an incomplete live transcript, speech progress stalled",
+                        extra={
+                            "turn_id": gen.turn_id,
+                            "spoken_chars": len(gen.spoken_text),
+                            "total_chars": len(gen.raw_text),
+                            "audio_bytes_played": gen.last_audio_bytes_played,
+                            "audio_bytes": gen.audio_bytes,
+                        },
                     )
                 else:
                     logger.debug(
-                        f"settling turn_id={gen.turn_id} on playback watchdog "
-                        f"({gen.last_audio_bytes_played}/{gen.audio_bytes} audio "
-                        "bytes reported played)"
+                        "settling turn on playback watchdog",
+                        extra={
+                            "turn_id": gen.turn_id,
+                            "audio_bytes_played": gen.last_audio_bytes_played,
+                            "audio_bytes": gen.audio_bytes,
+                        },
                     )
                 self._settle_generation(gen)
                 return
         except asyncio.CancelledError:
             pass
         except Exception:
-            logger.exception(f"settle watchdog failed for turn_id={gen.turn_id}; settling")
+            logger.exception(
+                "settle watchdog failed, settling turn", extra={"turn_id": gen.turn_id}
+            )
             self._settle_generation(gen)
 
     def _settle_generation(self, gen: _ResponseGeneration, *, cancelled: bool = False) -> None:
@@ -1165,16 +1189,6 @@ class DeepslateRealtimeSession(
             ),
         )
 
-    async def _usage_heartbeat(self) -> None:
-        try:
-            while True:
-                await asyncio.sleep(self._realtime_model._usage_heartbeat_interval_s)
-                self._report_session_duration()
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            logger.error("usage heartbeat failed", exc_info=True)
-
     def _metadata(self) -> Metadata:
         return Metadata(
             model_name=self._realtime_model.model,
@@ -1196,19 +1210,13 @@ class DeepslateRealtimeSession(
         )
 
     def _report_session_duration(self) -> None:
-        now_monotonic = time.monotonic()
-        delta = now_monotonic - self._last_usage_report_time
-        if delta <= 0:
-            return
-        self._last_usage_report_time = now_monotonic
-
         self.emit(
             "metrics_collected",
             RealtimeModelMetrics(
                 label=self._realtime_model.label,
                 request_id="",
                 timestamp=time.time(),
-                session_duration=delta,
+                session_duration=time.monotonic() - self._session_start_time,
                 input_token_details=RealtimeModelMetrics.InputTokenDetails(),
                 output_token_details=RealtimeModelMetrics.OutputTokenDetails(),
                 metadata=self._metadata(),

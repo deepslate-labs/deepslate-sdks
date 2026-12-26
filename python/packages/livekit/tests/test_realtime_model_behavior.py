@@ -238,9 +238,6 @@ async def connect(monkeypatch: pytest.MonkeyPatch) -> Any:
             await harness.aclose()
 
 
-# --------------------------------------------------------------- RealtimeModel
-
-
 async def test_model_requires_credentials() -> None:
     with pytest.raises(ValueError, match="vendor ID"):
         RealtimeModel(organization_id="o", api_key="k")
@@ -272,9 +269,6 @@ async def test_model_capabilities_follow_tts_config() -> None:
     assert audio.provider == "deepslate"
     assert audio.model == "opal"
     assert audio.label == LABEL
-
-
-# ------------------------------------------------------------ Settling turns
 
 
 async def test_audio_turn_settles_on_final_snapshot_after_full_playback(connect) -> None:
@@ -450,9 +444,6 @@ async def test_settled_turn_without_text_ends_its_text_stream_with_empty_chunk(c
     assert await h.generations[0].text_chunks() == [""]
 
 
-# ------------------------------------------------------- Interrupting turns
-
-
 async def test_vad_barge_in_cancels_open_generation(connect) -> None:
     h = connect()
     s = h.session
@@ -541,9 +532,6 @@ async def test_interrupt_cancels_open_generations(connect) -> None:
     assert [m.cancelled for m in h.generation_metrics()] == [True, True]
 
 
-# ----------------------------------------------------------------- Tool calls
-
-
 def tool_output_ctx(*outputs: tuple[str, str]) -> llm.ChatContext:
     ctx = llm.ChatContext.empty()
     for call_id, output in outputs:
@@ -622,7 +610,24 @@ async def test_tool_call_for_settled_turn_runs_on_reopened_generation(connect) -
     assert h.tool_responses() == [("call_1", "sunny")]
 
 
-# --------------------------------------------------------- Turn bookkeeping
+async def test_reopened_generation_leaves_the_waiting_request_to_the_next_reply(connect) -> None:
+    h = connect(audio=False)
+    s = h.session
+    await s.on_response_begin(1)
+    await s.on_response_end(1)
+    await s.speak_direct("Please hold.", uninterruptable=True)
+    fut = s.say("Please hold.")
+    await tick()
+
+    await s.on_tool_call("call_1", "get_weather", {}, 1)
+    await tick()
+
+    assert not fut.done()
+    await s.on_response_begin(2)
+    ev = await fut
+    assert ev is h.generations[2].event
+    await h.barge_in()
+    assert not h.generations[2].settled
 
 
 async def test_late_output_for_settled_turn_is_dropped(connect) -> None:
@@ -658,9 +663,6 @@ async def test_missing_turn_id_falls_back_to_the_last_turn(connect) -> None:
     assert await latest.text() == "Hi."
     assert len(await latest.frames()) == 1
     assert [c.call_id for c in latest.calls()] == ["call_1"]
-
-
-# ------------------------------------------------- generate_reply and say
 
 
 async def test_generate_reply_resolves_with_next_generation(connect) -> None:
@@ -828,6 +830,86 @@ async def test_history_from_session_start_is_not_resent_as_user_text(connect) ->
     await s.on_response_begin(1)
 
 
+async def test_starting_history_logs_that_it_is_not_loaded(connect, caplog) -> None:
+    h = connect()
+    history = llm.ChatContext.empty()
+    history.add_message(role="user", content="Please transfer me to the weather desk.")
+
+    with caplog.at_level("WARNING", logger=_realtime_model.logger.name):
+        await h.session.update_chat_ctx(llm.ChatContext.empty())
+        assert caplog.records == []
+        await h.session.update_chat_ctx(history)
+    assert caplog.records == []
+
+    h2 = connect()
+    with caplog.at_level("WARNING", logger=_realtime_model.logger.name):
+        await h2.session.update_chat_ctx(history)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Deepslate cannot load existing chat history, the session starts without it"
+    ]
+
+
+async def test_spoken_user_turn_is_not_resent_as_user_text(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.update_chat_ctx(llm.ChatContext.empty())
+    await s.on_user_transcription("What time is it?", "en", 0)
+    [ev] = h.events["input_audio_transcription_completed"]
+    agent_ctx = llm.ChatContext.empty()
+    agent_ctx.add_message(role="user", content=ev.transcript, id=ev.item_id)
+    await s.update_chat_ctx(agent_ctx)
+
+    s.generate_reply()
+    await tick()
+
+    assert h.sent_named("send_text") == []
+    assert h.sent_named("trigger_inference") == [{"instructions": None, "flush_vad": False}]
+    await s.on_response_begin(1)
+
+
+async def test_new_user_messages_are_all_sent_in_order(connect) -> None:
+    h = connect()
+    s = h.session
+    await s.update_chat_ctx(llm.ChatContext.empty())
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="user", content="My order number is 42.")
+    ctx.add_message(role="user", content="Where is it?")
+    await s.update_chat_ctx(ctx)
+
+    s.generate_reply()
+    await tick()
+
+    assert h.sent_named("send_text") == [
+        {"text": "My order number is 42.", "trigger": TriggerMode.NO_TRIGGER},
+        {"text": "Where is it?", "trigger": TriggerMode.IMMEDIATE},
+    ]
+    await s.on_response_begin(1)
+
+
+@pytest.mark.parametrize("change", ["replaced", "edited"])
+async def test_unsent_user_message_follows_the_latest_context(connect, change: str) -> None:
+    h = connect()
+    s = h.session
+    await s.update_chat_ctx(llm.ChatContext.empty())
+    ctx = llm.ChatContext.empty()
+    staged = ctx.add_message(role="user", content="My order number is 42.")
+    await s.update_chat_ctx(ctx)
+
+    ctx = llm.ChatContext.empty()
+    if change == "replaced":
+        ctx.add_message(role="user", content="My order number is 24.")
+    else:
+        ctx.add_message(role="user", content="My order number is 24.", id=staged.id)
+    await s.update_chat_ctx(ctx)
+    s.generate_reply()
+    await tick()
+
+    assert h.sent_named("send_text") == [
+        {"text": "My order number is 24.", "trigger": TriggerMode.IMMEDIATE},
+    ]
+    await s.on_response_begin(1)
+
+
 async def test_say_sends_direct_speech_and_joins_streamed_text(connect) -> None:
     h = connect()
     s = h.session
@@ -855,9 +937,6 @@ async def test_send_text_forwards_trigger_mode(connect) -> None:
         {"text": "hello", "trigger": TriggerMode.NO_TRIGGER},
         {"text": "now", "trigger": TriggerMode.IMMEDIATE},
     ]
-
-
-# ------------------------------------------------------ Side-channel requests
 
 
 async def test_query_conversation_resolves_with_matching_result(connect) -> None:
@@ -914,6 +993,38 @@ async def test_pending_query_survives_the_first_connect(connect) -> None:
     assert await task == "A summary."
 
 
+@pytest.mark.parametrize("operation", ["generate_reply", "say"])
+@pytest.mark.parametrize("ending", ["close", "reconnect"])
+async def test_pending_request_fails_when_the_session_ends(
+    connect, operation: str, ending: str
+) -> None:
+    h = connect(generate_reply_timeout=0)
+    s = h.session
+    await s.on_session_initialized()
+    fut = s.generate_reply() if operation == "generate_reply" else s.say("Hi")
+    await tick()
+
+    if ending == "close":
+        await h.aclose()
+    else:
+        await s.on_connecting()
+
+    with pytest.raises(llm.RealtimeError):
+        await fut
+
+
+async def test_pending_request_survives_the_first_connect(connect) -> None:
+    h = connect()
+    s = h.session
+    fut = s.generate_reply()
+    await tick()
+
+    await s.on_connecting()
+    await s.on_response_begin(1)
+
+    assert (await fut) is h.generations[0].event
+
+
 async def test_sessions_of_one_model_keep_their_own_instructions() -> None:
     model = RealtimeModel(vendor_id="v", organization_id="o", api_key="k")
     first, second = model.session(), model.session()
@@ -956,9 +1067,6 @@ async def test_chat_history_event_is_emitted(connect) -> None:
     assert h.events["chat_history_exported"] == [[snapshot(1)]]
 
 
-# --------------------------------------------------------------------- Errors
-
-
 async def test_server_error_is_emitted_as_unrecoverable(connect) -> None:
     h = connect()
     await h.session.on_error("ERROR_INFERENCE", "boom", "trace-1")
@@ -982,9 +1090,6 @@ async def test_fatal_error_is_emitted_as_unrecoverable(connect) -> None:
     assert ev.error is error
     assert ev.recoverable is False
     assert ev.label == LABEL
-
-
-# ------------------------------------------------------------------ Reconnect
 
 
 async def test_reconnect_cancels_generations_and_forgets_tool_calls(connect) -> None:
@@ -1038,9 +1143,6 @@ async def test_session_initialized_reports_connection_acquire_time(connect) -> N
     assert h.events["session_initialized"] == [None, None]
 
 
-# -------------------------------------------------------------------- Metrics
-
-
 async def test_generation_metrics_report_timing_and_audio(connect) -> None:
     h = connect()
     s = h.session
@@ -1075,19 +1177,14 @@ async def test_generation_metrics_without_output_report_no_ttft(connect) -> None
     assert metrics.output_token_details.audio_tokens == 0
 
 
-async def test_session_duration_is_reported_by_heartbeat_and_on_close(connect) -> None:
-    h = connect(usage_heartbeat_interval_s=20.0)
+async def test_session_duration_is_reported_once_on_close(connect) -> None:
+    h = connect()
     await asyncio.sleep(45.0)
 
     await h.aclose()
 
-    assert [m.session_duration for m in h.duration_metrics()] == pytest.approx(
-        [20.0, 20.0, 5.0], abs=1e-3
-    )
+    assert [m.session_duration for m in h.duration_metrics()] == pytest.approx([45.0], abs=1e-3)
     assert all(m.label == LABEL and m.request_id == "" for m in h.duration_metrics())
-
-
-# ------------------------------------------------------------ Configuration
 
 
 async def test_update_instructions_reconfigures_system_prompt(connect) -> None:
@@ -1173,7 +1270,20 @@ async def test_update_options_tool_choice_filters_sent_tools(connect) -> None:
     assert sent == [["get_weather", "hang_up"], [], ["hang_up"], ["get_weather", "hang_up"]]
 
 
-# ------------------------------------------------------------ Audio and close
+async def test_required_tool_choice_sends_all_tools_and_warns(connect, caplog) -> None:
+    h = connect()
+    s = h.session
+    await s.update_tools([get_weather, hang_up])
+
+    with caplog.at_level("WARNING", logger=_realtime_model.logger.name):
+        s.update_options(tool_choice="required")
+        await tick()
+
+    [_, sent] = h.sent_named("update_tools")
+    assert [t["function"]["name"] for t in sent["tools"]] == ["get_weather", "hang_up"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "tool_choice 'required' is not supported by Deepslate, using 'auto'"
+    ]
 
 
 async def test_push_audio_forwards_frames(connect) -> None:
@@ -1193,6 +1303,33 @@ async def test_push_audio_forwards_frames(connect) -> None:
             "trigger": TriggerMode.IMMEDIATE,
         }
     ]
+
+
+async def test_audio_keeps_flowing_after_a_failed_send(
+    connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = connect()
+    sent: list[bytes] = []
+
+    async def send_audio(pcm_bytes: bytes, sample_rate: int, channels: int) -> None:
+        if not sent:
+            sent.append(b"")
+            raise RuntimeError("send failed")
+        sent.append(pcm_bytes)
+
+    monkeypatch.setattr(h.session._session, "send_audio", send_audio)
+    for seconds in (0.01, 0.02):
+        h.session.push_audio(
+            rtc.AudioFrame(
+                data=pcm(seconds),
+                sample_rate=SAMPLE_RATE,
+                num_channels=1,
+                samples_per_channel=round(SAMPLE_RATE * seconds),
+            )
+        )
+    await tick()
+
+    assert sent == [b"", pcm(0.02)]
 
 
 async def test_aclose_cancels_open_generations_and_ignores_later_audio(connect) -> None:
